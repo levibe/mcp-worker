@@ -2,6 +2,7 @@ import OAuthProvider from '@cloudflare/workers-oauth-provider'
 import { McpServer, type ServerOptions } from '@modelcontextprotocol/server'
 import { createMcpHandler } from 'agents/mcp/server'
 import { createGoogleHandler, type GoogleHandlerSecrets } from './oauth/google-handler'
+import type { Props } from './oauth/upstream'
 import type { ToolDefinition } from './registry/types'
 import { announceWithheldTools, registerAllTools } from './registry/tool-registry'
 import { resolveCeilings, type ResolvedCeilings } from './registry/tool-ceilings'
@@ -14,8 +15,12 @@ export interface McpWorkerOptions<TEnv extends GoogleHandlerSecrets, C> {
 	/** Passed to `new McpServer(...)` — rebuilt per request, never hoisted, by construction. */
 	server: { name: string; version: string; description?: string }
 	toolCategories: Record<string, ToolDefinition<C>[]>
-	/** Built fresh per request. Must be cheap: configuration only, no connections. */
-	createClient: (env: TEnv) => C
+	/**
+	 * Built fresh per request. Must be cheap: configuration only, no connections. `props` is
+	 * what sign-in encrypted into the caller's access token, so a client that acts as the
+	 * signed-in user (rather than under one shared credential from `env`) reads it here.
+	 */
+	createClient: (env: TEnv, props: Props) => C
 	/** Where the raw ceilings config lives, e.g. `(env) => env.TOOL_CEILINGS`. */
 	ceilingsFrom: (env: TEnv) => unknown
 	/** The approval dialog's product identity — see `GoogleHandlerOptions`. */
@@ -131,10 +136,10 @@ export const createMcpWorker = <TEnv extends GoogleHandlerSecrets, C>(
 		'tools/list': { ttlMs: 300_000, cacheScope: 'private' },
 	}
 
-	const createServer = (env: TEnv, ceilings: ResolvedCeilings['ceilings']) => {
+	const createServer = (env: TEnv, props: Props, ceilings: ResolvedCeilings['ceilings']) => {
 		const server = new McpServer(options.server, { cacheHints })
 
-		registerAllTools(server, options.createClient(env), options.toolCategories, ceilings)
+		registerAllTools(server, options.createClient(env, props), options.toolCategories, ceilings)
 
 		return server
 	}
@@ -167,7 +172,11 @@ export const createMcpWorker = <TEnv extends GoogleHandlerSecrets, C>(
 				announceWithheldTools(options.toolCategories, resolved)
 			}
 
-			return createMcpHandler(() => createServer(env, resolved.ceilings), {
+			// The provider types props as unknown because it can't know what sign-in wrote. Here it
+			// can: the Google handler is the only caller of completeAuthorization, and it writes Props.
+			const props = ctx.props as Props
+
+			return createMcpHandler(() => createServer(env, props, resolved.ceilings), {
 				route: handlerRoute,
 				...(options.allowedOriginHostnames !== undefined
 					? { allowedOriginHostnames: options.allowedOriginHostnames }

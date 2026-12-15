@@ -99,6 +99,18 @@ describe('per-request construction', () => {
 		expect(servers[0]).not.toBe(servers[1])
 		expect(options.createClient).toHaveBeenCalledTimes(2)
 	})
+
+	it("hands createClient the signed-in user's props", async () => {
+		const options = workerOptions()
+		createMcpWorker(options)
+		const props = { name: 'Ada', email: 'ada@example.com', accessToken: 'token' }
+
+		await providerConfig().apiHandlers['/mcp'].fetch(new Request('http://localhost/mcp'), env, {
+			props,
+		} as unknown as ExecutionContext)
+
+		expect(options.createClient).toHaveBeenCalledWith(env, props)
+	})
 })
 
 describe('the ceilings on the request path', () => {

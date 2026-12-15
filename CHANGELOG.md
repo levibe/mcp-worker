@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## [Unreleased]
 
+### Added
+
+- `createClient` receives the signed-in user's props as a second argument, so a client can act as that user instead of a shared credential.
+
 ### Changed
 
 - Sign-in cookies are renamed with the `__Host-` prefix, so a sibling host can't plant one. Sign-ins in progress at upgrade fail once, and approved clients see the approval dialog once more.
