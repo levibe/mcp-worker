@@ -1,5 +1,6 @@
 import OAuthProvider, {
 	getOAuthApi,
+	OAuthError,
 	type OAuthProviderOptions,
 } from '@cloudflare/workers-oauth-provider'
 import { McpServer, type ServerOptions } from '@modelcontextprotocol/server'
@@ -263,7 +264,16 @@ export const createMcpWorker = <TEnv extends SignInSecrets, C, P>(
 		...(options.accessTokenTTL !== undefined ? { accessTokenTTL: options.accessTokenTTL } : {}),
 		tokenEndpoint: '/token',
 		tokenExchangeCallback: createTokenExchange(options.signIn, {
-			env: () => isolateEnv,
+			env: () => {
+				if (isolateEnv !== undefined) return isolateEnv
+				// Unreachable while the fetch override below is in place: every request records its env
+				// before the provider sees it. Refused rather than run without config.
+				console.error('Token exchange ran before any request recorded an env')
+				throw new OAuthError('server_error', {
+					description: 'Token issuance is unavailable',
+					statusCode: 500,
+				})
+			},
 			revokeGrant: (env, grantId, userId) =>
 				getOAuthApi(providerOptions, env).revokeGrant(grantId, userId),
 		}),

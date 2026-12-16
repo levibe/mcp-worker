@@ -216,6 +216,15 @@ describe('the provider config', () => {
 			})
 		})
 
+		it('refuses a refresh with server_error before any request has recorded one', async () => {
+			vi.spyOn(console, 'error').mockImplementation(() => {})
+			const refresh = vi.fn()
+			const { exchange } = workerWithRefresh(refresh)
+
+			await expect(exchange(grantOptions)).rejects.toThrow('server_error')
+			expect(refresh).not.toHaveBeenCalled()
+		})
+
 		it('revokes an ended grant through the provider helpers', async () => {
 			const revokeGrant = vi.fn(async () => {})
 			vi.mocked(getOAuthApi).mockReturnValue({ revokeGrant } as never)

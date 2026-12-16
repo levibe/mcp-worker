@@ -12,8 +12,8 @@ import {
 } from './sign-in-handler'
 
 export interface TokenExchangeDeps<TEnv> {
-	/** The env of the request being answered, or undefined if none has been seen. */
-	env: () => TEnv | undefined
+	/** The env of the request being answered. */
+	env: () => TEnv
 	revokeGrant: (env: TEnv, grantId: string, userId: string) => Promise<void>
 }
 
@@ -45,15 +45,6 @@ export const createTokenExchange =
 		}
 
 		const env = deps.env()
-		if (env === undefined) {
-			// Unreachable while the factory's fetch wrapper is in place: every request records its env
-			// before the provider sees it. Refused rather than run without config.
-			console.error('Token exchange ran before any request recorded an env')
-			throw new OAuthError('server_error', {
-				description: 'Token issuance is unavailable',
-				statusCode: 500,
-			})
-		}
 
 		let result: Awaited<ReturnType<typeof refresh>>
 		try {

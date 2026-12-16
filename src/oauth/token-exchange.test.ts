@@ -56,12 +56,8 @@ let revokeGrant: ReturnType<
 	typeof vi.fn<(env: Env, grantId: string, userId: string) => Promise<void>>
 >
 
-// A getter rather than a value, so a test can record no env at all: passing undefined to a
-// defaulted parameter would just select the default.
-const exchangeFor = (
-	a: SignInAdapter<Env, Upstream>,
-	recordedEnv: () => Env | undefined = () => env,
-) => createTokenExchange(a, { env: recordedEnv, revokeGrant })
+const exchangeFor = (a: SignInAdapter<Env, Upstream>) =>
+	createTokenExchange(a, { env: () => env, revokeGrant })
 
 /** The OAuthError a rejected exchange carries, for asserting on its code. */
 const refusal = async (promise: Promise<unknown>): Promise<OAuthError> => {
@@ -153,16 +149,6 @@ describe('an adapter with refresh', () => {
 			options({ grantType: 'urn:ietf:params:oauth:grant-type:token-exchange' as never }),
 		)
 
-		expect(refresh).not.toHaveBeenCalled()
-	})
-
-	it('is refused rather than run without an env', async () => {
-		vi.spyOn(console, 'error').mockImplementation(() => {})
-		const refresh = vi.fn()
-
-		const error = await refusal(exchangeFor(adapter(refresh), () => undefined)(options()))
-
-		expect(error.code).toBe('server_error')
 		expect(refresh).not.toHaveBeenCalled()
 	})
 })
