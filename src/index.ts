@@ -1,8 +1,13 @@
 import OAuthProvider from '@cloudflare/workers-oauth-provider'
 import { McpServer, type ServerOptions } from '@modelcontextprotocol/server'
 import { createMcpHandler } from 'agents/mcp/server'
-import { createGoogleHandler, type GoogleHandlerSecrets } from './oauth/google-handler'
-import type { Props } from './oauth/upstream'
+import { isRecord } from './oauth/narrow'
+import {
+	createSignInHandler,
+	type GrantProps,
+	type SignInAdapter,
+	type SignInSecrets,
+} from './oauth/sign-in-handler'
 import type { ToolDefinition } from './registry/types'
 import { announceWithheldTools, registerAllTools } from './registry/tool-registry'
 import { resolveCeilings, type ResolvedCeilings } from './registry/tool-ceilings'
@@ -11,26 +16,46 @@ import { resolveCeilings, type ResolvedCeilings } from './registry/tool-ceilings
 // toolFactory and the level types, so it should not need a second import path to reach them.
 export * from './registry'
 
-export interface McpWorkerOptions<TEnv extends GoogleHandlerSecrets, C> {
+// Likewise a sign-in adapter: every deployment passes one, and Google's ships here, so the root
+// entry carries it and the types a consumer writing its own adapter needs.
+export { googleSignIn } from './oauth/google-sign-in'
+export type { GoogleHandlerSecrets, GoogleProps, GoogleSignInOptions } from './oauth/google-sign-in'
+export type {
+	GrantProps,
+	SignInAdapter,
+	SignInContext,
+	SignInIdentity,
+	SignInRefusal,
+	SignInSecrets,
+	SignInStep,
+	SignInStepInput,
+} from './oauth/sign-in-handler'
+
+export interface McpWorkerOptions<TEnv extends SignInSecrets, C, P> {
 	/** Passed to `new McpServer(...)` — rebuilt per request, never hoisted, by construction. */
 	server: { name: string; version: string; description?: string }
 	toolCategories: Record<string, ToolDefinition<C>[]>
 	/**
-	 * Built fresh per request. Must be cheap: configuration only, no connections. `props` is
-	 * what sign-in encrypted into the caller's access token, so a client that acts as the
-	 * signed-in user (rather than under one shared credential from `env`) reads it here.
+	 * How users sign in, e.g. `googleSignIn<Env>({ requireAllowedEmails: true })`. Required rather
+	 * than defaulting to Google: a default would have to carry Google's env constraint through
+	 * overloads, and the type errors those produce point nowhere near the cause. The factory infers
+	 * `TEnv` and the props type from here.
 	 */
-	createClient: (env: TEnv, props: Props) => C
+	signIn: SignInAdapter<TEnv, P>
+	/**
+	 * Built fresh per request. Must be cheap: configuration only, no connections. `props` is what
+	 * sign-in encrypted into the caller's access token: the signed-in user, plus the adapter's own
+	 * props as `upstream`, so a client that acts as that user (rather than under one shared
+	 * credential from `env`) reads it here.
+	 */
+	createClient: (env: TEnv, props: GrantProps<P>) => C
 	/** Where the raw ceilings config lives, e.g. `(env) => env.TOOL_CEILINGS`. */
 	ceilingsFrom: (env: TEnv) => unknown
-	/** The approval dialog's product identity — see `GoogleHandlerOptions`. */
-	approvalDialog: { name: string; description?: string; logo?: string }
 	/**
-	 * When true, a blank or unset ALLOWED_EMAILS refuses every sign-in instead of admitting
-	 * anyone — see `GoogleHandlerOptions`. State it on a deployment whose tools are not for
-	 * strangers, so a missing secret is an outage rather than an open door.
+	 * The approval dialog's product identity. Top-level rather than on the adapter because consent
+	 * is the shell's: every adapter shows the same dialog before its own sign-in begins.
 	 */
-	requireAllowedEmails?: boolean
+	approvalDialog: { name: string; description?: string; logo?: string }
 	/**
 	 * Ninety days unless the deployment says otherwise. How long a refresh token lives is a
 	 * risk-posture decision — the token is the only revocation there is for a server whose
@@ -98,6 +123,17 @@ export interface McpWorkerOptions<TEnv extends GoogleHandlerSecrets, C> {
 }
 
 /**
+ * The envelope's shape, which is all this can check: `upstream` is the adapter's and opaque here.
+ * A reshape of the envelope itself would want a version field rather than a second shape test.
+ */
+const isGrantProps = (props: unknown): boolean =>
+	isRecord(props) &&
+	isRecord(props.user) &&
+	typeof props.user.id === 'string' &&
+	typeof props.user.label === 'string' &&
+	'upstream' in props
+
+/**
  * Builds the whole Worker: the OAuth provider around a streamable-HTTP MCP endpoint, with
  * per-group tool ceilings resolved from config on every request. Returns the instance to
  * `export default`.
@@ -115,8 +151,8 @@ export interface McpWorkerOptions<TEnv extends GoogleHandlerSecrets, C> {
  *   called once at the consumer's module scope, so this closure's lifetime is the isolate's.
  *   Two first requests racing can double-log; that is benign and not worth a lock.
  */
-export const createMcpWorker = <TEnv extends GoogleHandlerSecrets, C>(
-	options: McpWorkerOptions<TEnv, C>,
+export const createMcpWorker = <TEnv extends SignInSecrets, C, P>(
+	options: McpWorkerOptions<TEnv, C, P>,
 ): OAuthProvider<TEnv> => {
 	let announced = false
 
@@ -136,7 +172,11 @@ export const createMcpWorker = <TEnv extends GoogleHandlerSecrets, C>(
 		'tools/list': { ttlMs: 300_000, cacheScope: 'private' },
 	}
 
-	const createServer = (env: TEnv, props: Props, ceilings: ResolvedCeilings['ceilings']) => {
+	const createServer = (
+		env: TEnv,
+		props: GrantProps<P>,
+		ceilings: ResolvedCeilings['ceilings'],
+	) => {
 		const server = new McpServer(options.server, { cacheHints })
 
 		registerAllTools(server, options.createClient(env, props), options.toolCategories, ceilings)
@@ -172,9 +212,24 @@ export const createMcpWorker = <TEnv extends GoogleHandlerSecrets, C>(
 				announceWithheldTools(options.toolCategories, resolved)
 			}
 
-			// The provider types props as unknown because it can't know what sign-in wrote. Here it
-			// can: the Google handler is the only caller of completeAuthorization, and it writes Props.
-			const props = ctx.props as Props
+			// A grant written before props were an envelope (or by anything other than the shell)
+			// cannot build a client, and a tool reading `props.user` off it would throw mid-call. An
+			// invalid_token 401 is the answer a client acts on: it drops the token and signs in
+			// again, which is the one-time cost of the envelope arriving.
+			if (!isGrantProps(ctx.props)) {
+				return Promise.resolve(
+					new Response(JSON.stringify({ error: 'invalid_token' }), {
+						headers: {
+							'Content-Type': 'application/json',
+							'WWW-Authenticate': 'Bearer error="invalid_token"',
+						},
+						status: 401,
+					}),
+				)
+			}
+			// The provider types props as unknown because it can't know what sign-in wrote. Past the
+			// envelope check the shell is the only writer, and the upstream half is the adapter's own.
+			const props = ctx.props as GrantProps<P>
 
 			return createMcpHandler(() => createServer(env, props, resolved.ceilings), {
 				route: handlerRoute,
@@ -189,10 +244,7 @@ export const createMcpWorker = <TEnv extends GoogleHandlerSecrets, C>(
 		apiHandlers: Object.fromEntries(routes.map((r) => [r, makeMcpHandler(r)])),
 		authorizeEndpoint: '/authorize',
 		clientRegistrationEndpoint: '/register',
-		defaultHandler: createGoogleHandler({
-			server: options.approvalDialog,
-			requireAllowedEmails: options.requireAllowedEmails,
-		}),
+		defaultHandler: createSignInHandler(options.signIn, { approvalDialog: options.approvalDialog }),
 		clientRegistrationTTL: options.clientRegistrationTTL ?? 34_560_000,
 		refreshTokenTTL: options.refreshTokenTTL ?? 7_776_000,
 		tokenEndpoint: '/token',

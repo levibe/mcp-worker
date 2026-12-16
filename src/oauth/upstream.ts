@@ -71,11 +71,3 @@ export async function fetchUpstreamAuthToken({
 	}
 	return [body.access_token, null]
 }
-
-// Context from the auth process, encrypted into the access token by OAuthProvider. It reaches
-// the consumer's createClient on every request, and a tool through getMcpAuthContext().
-export type Props = {
-	name: string
-	email: string
-	accessToken: string
-}
