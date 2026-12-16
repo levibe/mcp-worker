@@ -40,6 +40,83 @@ export type {
 } from './oauth/sign-in-handler'
 export { SignInExpired } from './oauth/sign-in-handler'
 
+/**
+ * RFC 9728 §3.1 builds a protected resource's metadata URL by inserting this segment between the
+ * authority and the resource's own path. So whatever follows the prefix is the path of the
+ * resource being asked about, and the path-less form asks about the bare origin.
+ */
+const PROTECTED_RESOURCE_METADATA = '/.well-known/oauth-protected-resource'
+
+/**
+ * Which resource a protected-resource metadata request is asking about, as a path, or null when
+ * the request is not one of these at all. Both the bare prefix and the prefix with a trailing
+ * slash name the origin itself, which is the '/' route.
+ */
+const metadataResourcePath = (pathname: string): string | null => {
+	if (pathname === PROTECTED_RESOURCE_METADATA) return '/'
+	if (!pathname.startsWith(`${PROTECTED_RESOURCE_METADATA}/`)) return null
+	return pathname.slice(PROTECTED_RESOURCE_METADATA.length)
+}
+
+/**
+ * The provider answers a protected-resource metadata request at every path under the well-known
+ * prefix, deriving the `resource` it advertises from the path it was asked at — so
+ * `/.well-known/oauth-protected-resource` advertises the bare origin whether or not an MCP
+ * endpoint is mounted there. That is how a client configured with the '/mcp' URL ends up holding
+ * a grant whose RFC 8707 resource is the origin: it discovered through the path-less document
+ * and believed it. Nothing visibly breaks while requests still go to the configured URL, but the
+ * token audience is wrong, and a client that treats the advertised `resource` as the endpoint is
+ * pointed at a URL this worker 404s.
+ *
+ * So the metadata is scoped to the routes actually mounted, and this refuses every other path
+ * under the prefix. Answering the path-less request with the canonical endpoint as its
+ * `resource` is not open to us: RFC 9728 §3.3 requires the returned value to be identical to the
+ * identifier the metadata URL was built from, and a client MUST NOT use a response where it is
+ * not — so a conforming client would discard that document, and only the clients that caused
+ * this would accept it. Refusing costs no discovery either, because the 401 from the endpoint
+ * names the right document in `WWW-Authenticate`.
+ *
+ * The provider's own `resourceMetadata.resource` is not the lever. It is one static string
+ * applied to both documents, so it cannot say "origin here, endpoint there", and it would have
+ * to carry a hostname this package never sees — the origin is only known per request. And the
+ * provider answers the well-known paths before any handler it is given, so the refusal has to
+ * sit in front of its `fetch`.
+ *
+ * One dead end is accepted knowingly. The provider derives the 401's `resource_metadata`
+ * pointer from the request pathname rather than the matched route, so an unauthenticated
+ * request to a subpath like '/mcp/' is pointed at a document this refuses. Serving that
+ * document anyway would advertise a resource the worker does not serve — the endpoint
+ * exact-matches its route, so '/mcp/' 404s once authenticated — which is the defect this
+ * exists to remove. The pointer misleads either way; refusing keeps the metadata honest.
+ */
+const refuseUnmountedMetadata = (
+	request: Request,
+	routes: readonly string[],
+): Response | undefined => {
+	// OPTIONS is the provider's to answer even on a refused path: a browser preflights the GET
+	// (the MCP auth spec's MCP-Protocol-Version header is not safelisted), and a preflight must
+	// succeed for the GET to be sent at all — refuse it and the client reads an opaque CORS
+	// failure instead of the 404 the GET would have received.
+	if (request.method === 'OPTIONS') return undefined
+	const resourcePath = metadataResourcePath(new URL(request.url).pathname)
+	if (resourcePath === null || routes.includes(resourcePath)) return undefined
+	// The provider echoes the Origin on the documents it does serve, so the refusal echoes it
+	// too: without that a browser client reads a CORS failure instead of the 404 the server
+	// actually sent. The refusal must not outlive a config change that mounts the route, and the
+	// echo varies by requester — so no-store, matching the provider's own error responses, and
+	// Vary: Origin.
+	const origin = request.headers.get('Origin')
+	return new Response(`No MCP endpoint is served at ${resourcePath}`, {
+		status: 404,
+		headers: {
+			'Cache-Control': 'no-store',
+			Pragma: 'no-cache',
+			Vary: 'Origin',
+			...(origin === null ? {} : { 'Access-Control-Allow-Origin': origin }),
+		},
+	})
+}
+
 export interface McpWorkerOptions<TEnv extends SignInSecrets, C, P extends A, A = P> {
 	/** Passed to `new McpServer(...)` — rebuilt per request, never hoisted, by construction. */
 	server: { name: string; version: string; description?: string }
@@ -341,10 +418,13 @@ export const createMcpWorker = <TEnv extends SignInSecrets, C, P extends A, A = 
 	const provider = new OAuthProvider(providerOptions)
 
 	// Still the provider instance, not a wrapper around it, so a consumer keeps everything else on
-	// it (`purgeExpiredData` from a scheduled handler, for one). Only `fetch` gains a line: it
-	// records the env before the provider answers, the token endpoint included.
+	// it (`purgeExpiredData` from a scheduled handler, for one). Only `fetch` changes: it records
+	// the env before the provider answers, the token endpoint included, and refuses metadata for a
+	// route this worker does not mount.
 	provider.fetch = (request, env, ctx) => {
 		isolateEnv = env
+		const refusal = refuseUnmountedMetadata(request, routes)
+		if (refusal) return Promise.resolve(refusal)
 		return OAuthProvider.prototype.fetch.call(provider, request, env, ctx)
 	}
 

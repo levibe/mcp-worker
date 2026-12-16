@@ -20,6 +20,9 @@ import {
 } from './index'
 import { toolFactory } from './registry/tool-registry'
 
+// The factory calls the provider's prototype `fetch` behind its own override, so the mock carries
+// one, set fresh in beforeEach. Its response is identifiable by its body, which is how the
+// metadata tests below tell a request the factory passed through from one it answered itself.
 vi.mock('@cloudflare/workers-oauth-provider', () => ({
 	default: vi.fn(),
 	getOAuthApi: vi.fn(),
@@ -115,8 +118,10 @@ const fetchOnce = (route = '/mcp', props: unknown = grantProps) =>
 beforeEach(() => {
 	// restoreMocks in vitest.config.ts does not reach mocks created inside a vi.mock factory,
 	// so their call history would accumulate across tests and providerConfig() would read the
-	// first test's config forever. Cleared by hand for that reason.
+	// first test's config forever. Cleared by hand for that reason, and the prototype fetch
+	// replaced so no test's delegation leaks into the next.
 	providerMock.mockClear()
+	providerMock.prototype.fetch = vi.fn(async () => new Response('delegated'))
 	handlerMock.mockClear()
 	serverMock.mockClear()
 	servers = []
@@ -256,7 +261,6 @@ describe('the provider config', () => {
 		}
 
 		const workerWithRefresh = (refresh: (input: unknown) => unknown) => {
-			providerMock.prototype.fetch = vi.fn(async () => new Response(null))
 			const worker = createMcpWorker(
 				workerOptions({ signIn: { ...googleSignIn(), refresh } as never }),
 			)
@@ -278,7 +282,6 @@ describe('the provider config', () => {
 		})
 
 		it("hands the provider a refresh's own accessTokenTTL over the worker's", async () => {
-			providerMock.prototype.fetch = vi.fn(async () => new Response(null))
 			const worker = createMcpWorker(
 				workerOptions({
 					accessTokenTTL: 3_600,
@@ -587,5 +590,106 @@ describe('the server and handler options', () => {
 			expect(result.isError).toBeUndefined()
 			expect(tagWidgets).toHaveBeenCalledOnce()
 		})
+	})
+})
+
+/**
+ * The provider serves an RFC 9728 document at every path under the well-known prefix, deriving the
+ * `resource` it advertises from the path it was asked at — so left alone it advertises the bare
+ * origin at the path-less URL, a resource a worker mounted only at '/mcp' serves nothing at. These
+ * pin the scoping that stops that: a document is served for a mounted route and refused everywhere
+ * else, and everything that is not a metadata request reaches the provider untouched.
+ */
+describe('the protected-resource metadata', () => {
+	const request = (
+		path: string,
+		over: Partial<StubOptions> = {},
+		headers: Record<string, string> = {},
+	) =>
+		createMcpWorker(workerOptions(over)).fetch(
+			new Request(`http://localhost${path}`, { headers }),
+			env,
+			{} as ExecutionContext,
+		)
+
+	it('refuses the path-less document, which names a resource nothing is mounted at', async () => {
+		const response = await request('/.well-known/oauth-protected-resource')
+
+		expect(response.status).toBe(404)
+		// A cached refusal would outlive a config change that mounts '/', so it is uncacheable.
+		expect(response.headers.get('Cache-Control')).toBe('no-store')
+	})
+
+	it('refuses it with a trailing slash too, which names the same bare origin', async () => {
+		const response = await request('/.well-known/oauth-protected-resource/')
+
+		expect(response.status).toBe(404)
+	})
+
+	it('serves the document for the route it does mount', async () => {
+		const response = await request('/.well-known/oauth-protected-resource/mcp')
+
+		expect(await response.text()).toBe('delegated')
+	})
+
+	// A deployment that mounts the root really does serve the bare origin, so the document naming
+	// it is honest there — the refusal is about what is mounted, not about the path-less shape.
+	it('serves the path-less document when the origin is itself a mounted route', async () => {
+		const response = await request('/.well-known/oauth-protected-resource', {
+			route: ['/mcp', '/'],
+		})
+
+		expect(await response.text()).toBe('delegated')
+	})
+
+	it('follows the configured route rather than a hardcoded /mcp', async () => {
+		const served = await request('/.well-known/oauth-protected-resource/api/mcp', {
+			route: '/api/mcp',
+		})
+		const refused = await request('/.well-known/oauth-protected-resource/mcp', {
+			route: '/api/mcp',
+		})
+
+		expect(await served.text()).toBe('delegated')
+		expect(refused.status).toBe(404)
+	})
+
+	it('leaves every other request to the provider', async () => {
+		const response = await request('/authorize')
+
+		expect(await response.text()).toBe('delegated')
+	})
+
+	// Without the echo a browser client reads a CORS failure rather than the 404 the server sent,
+	// which is a worse answer to the same question.
+	it('echoes the Origin on the refusal, and sends no CORS header without one', async () => {
+		const withOrigin = await request(
+			'/.well-known/oauth-protected-resource',
+			{},
+			{ Origin: 'https://app.example.com' },
+		)
+		const withoutOrigin = await request('/.well-known/oauth-protected-resource')
+
+		expect(withOrigin.headers.get('Access-Control-Allow-Origin')).toBe('https://app.example.com')
+		// The echo varies by requester, so a shared cache must not replay one origin's answer to
+		// another.
+		expect(withOrigin.headers.get('Vary')).toBe('Origin')
+		expect(withoutOrigin.headers.get('Access-Control-Allow-Origin')).toBeNull()
+	})
+
+	// A browser preflights the GET (the MCP auth spec's MCP-Protocol-Version header is not
+	// safelisted), and a preflight must succeed for the GET to be sent at all — so OPTIONS reaches
+	// the provider even on a refused path, and the refusal itself arrives on the GET.
+	it('leaves OPTIONS preflights to the provider even on a refused path', async () => {
+		const response = await createMcpWorker(workerOptions()).fetch(
+			new Request('http://localhost/.well-known/oauth-protected-resource', {
+				method: 'OPTIONS',
+				headers: { Origin: 'https://app.example.com', 'Access-Control-Request-Method': 'GET' },
+			}),
+			env,
+			{} as ExecutionContext,
+		)
+
+		expect(await response.text()).toBe('delegated')
 	})
 })

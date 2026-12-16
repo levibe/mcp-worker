@@ -16,6 +16,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 - **Breaking:** requires `@modelcontextprotocol/server` 2.3.0 or later. `agents` 0.20 still pins 2.0.0, so allow your version in `peerDependencyRules`; see the README.
 - **Breaking:** a tool call whose arguments hold more than 10,000 array elements and object members answers `isError` without running the tool. Set `serverOptions.maxToolInputElements` to raise the limit, or `Infinity` to turn it off.
 
+### Fixed
+
+- RFC 9728 protected-resource metadata is served only for the routes the worker mounts; every other path under `/.well-known/oauth-protected-resource`, the path-less document included, answers 404. A deployment that mounts `/` still gets the path-less document.
+
 ## [0.5.0] - 2026-12-15
 
 ### Added
