@@ -154,6 +154,10 @@ export interface SignInAdapter<TEnv, P extends A, A = P> {
 	 * May run twice at once for one grant with the same upstream props, and the provider keeps the
 	 * last write. An upstream that refuses a reused refresh token should surface that as a plain
 	 * throw, never `SignInExpired`, or a duplicate request revokes a grant the other one renewed.
+	 * Bound that, though: a duplicate's rejection is a one-off, so reuse rejections that keep coming
+	 * for one grant past a window (ten minutes, say) mean the rotated token was lost, and the grant
+	 * is ended. Throw `SignInExpired` then, or the grant answers `temporarily_unavailable` until its
+	 * refresh token lapses (90 days by default). The README's "Refresh" section has the recipe.
 	 */
 	readonly refresh?: (
 		input: SignInRefreshInput<TEnv, P>,
