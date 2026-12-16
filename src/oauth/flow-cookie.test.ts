@@ -4,8 +4,15 @@
  * a record an attacker shaped could otherwise reach a step.
  */
 
-import { describe, expect, it } from 'vitest'
-import { flowCookie, openFlow, sealFlow, type FlowRecord } from './flow-cookie'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import {
+	flowCookie,
+	flowExpiry,
+	flowSecondsLeft,
+	openFlow,
+	sealFlow,
+	type FlowRecord,
+} from './flow-cookie'
 
 const SECRET = 'test-cookie-secret'
 
@@ -13,6 +20,7 @@ const record: FlowRecord = {
 	nonce: 'nonce-1',
 	request: { clientId: 'client-a', state: 'Āé😀' },
 	data: { step: 2 },
+	expiresAt: flowExpiry(),
 }
 
 describe('sealFlow and openFlow', () => {
@@ -52,10 +60,11 @@ describe('sealFlow and openFlow', () => {
 	// A sealed payload that decrypts but is not a record: only reachable by sealing it ourselves,
 	// which is the point — the shape check is a backstop behind the seal, not instead of it.
 	it.each([
-		['no nonce', { request: {}, data: {} }],
-		['an empty nonce', { nonce: '', request: {}, data: {} }],
-		['no request', { nonce: 'n', data: {} }],
-		['no data', { nonce: 'n', request: {} }],
+		['no nonce', { request: {}, data: {}, expiresAt: flowExpiry() }],
+		['an empty nonce', { nonce: '', request: {}, data: {}, expiresAt: flowExpiry() }],
+		['no request', { nonce: 'n', data: {}, expiresAt: flowExpiry() }],
+		['no data', { nonce: 'n', request: {}, expiresAt: flowExpiry() }],
+		['no expiry', { nonce: 'n', request: {}, data: {} }],
 	])('refuses a sealed payload with %s', async (_label, payload) => {
 		const sealed = await sealFlow(payload as unknown as FlowRecord, SECRET)
 
@@ -71,6 +80,31 @@ describe('sealFlow and openFlow', () => {
 		const big = { ...record, data: { blob: 'x'.repeat(4_000) } }
 
 		await expect(sealFlow(big, SECRET)).rejects.toThrow("past a cookie's limit")
+	})
+})
+
+// Max-Age binds only the browser, so the record carries its own window and the open checks it.
+describe('the flow window', () => {
+	afterEach(() => {
+		vi.useRealTimers()
+	})
+
+	it('refuses a record past its expiry', async () => {
+		vi.useFakeTimers({ now: new Date('2026-12-15T12:00:00Z') })
+		const sealed = await sealFlow({ ...record, expiresAt: flowExpiry() }, SECRET)
+
+		vi.setSystemTime(new Date('2026-12-15T12:30:00Z'))
+
+		await expect(openFlow(sealed, SECRET)).rejects.toThrow('has expired')
+	})
+
+	it('gives the cookie only what is left of the window', () => {
+		vi.useFakeTimers({ now: new Date('2026-12-15T12:00:00Z') })
+		const started = { ...record, expiresAt: flowExpiry() }
+
+		vi.setSystemTime(new Date('2026-12-15T12:20:00Z'))
+
+		expect(flowSecondsLeft(started)).toBe(600)
 	})
 })
 

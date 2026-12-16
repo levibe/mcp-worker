@@ -8,6 +8,7 @@ import type { ClientInfo } from '@cloudflare/workers-oauth-provider' // Adjust p
 // from `unknown` rather than upstream's `any`s, so it holds the same `no-explicit-any: error`
 // as the rest of the package.
 import { decodeBase64Json, decodeBase64Utf8, encodeBase64Json, encodeBase64Utf8 } from './base64'
+import { NO_FRAMING_HEADERS } from './framing'
 import { isRecord } from './narrow'
 
 // `__Host-` makes the browser refuse this cookie unless it is Secure, Path=/ and carries no
@@ -563,15 +564,8 @@ export function renderApprovalDialog(request: Request, options: ApprovalDialogOp
     </html>
   `
 
-	// The page refuses to be framed. A framed dialog is the clickjacking shape: the Approve button
-	// under someone else's decoy. Lax cookies not being stored in a cross-site frame happens to
-	// stop it today, and that is a property of the cookie rather than of the page.
 	return new Response(htmlContent, {
-		headers: {
-			'Content-Security-Policy': "frame-ancestors 'none'",
-			'Content-Type': 'text/html; charset=utf-8',
-			'X-Frame-Options': 'DENY',
-		},
+		headers: { ...NO_FRAMING_HEADERS, 'Content-Type': 'text/html; charset=utf-8' },
 	})
 }
 

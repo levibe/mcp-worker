@@ -7,7 +7,7 @@
 
 import { beforeEach, describe, expect, it, vi, type Mock } from 'vitest'
 import type { AuthRequest, OAuthHelpers } from '@cloudflare/workers-oauth-provider'
-import { FLOW_COOKIE, openFlow, sealFlow } from './flow-cookie'
+import { FLOW_COOKIE, flowExpiry, openFlow, sealFlow } from './flow-cookie'
 import {
 	createSignInHandler,
 	type SignInAdapter,
@@ -199,7 +199,7 @@ describe('a step', () => {
 
 		it('never runs on a record sealed under another key', async () => {
 			const foreign = `${FLOW_COOKIE}=${await sealFlow(
-				{ nonce: 'n-1', request: { ...authRequest }, data: {} },
+				{ nonce: 'n-1', request: { ...authRequest }, data: {}, expiresAt: flowExpiry() },
 				'another-deployment',
 			)}`
 
@@ -248,6 +248,25 @@ describe('a step', () => {
 		})
 		expect(done.status).toBe(302)
 		expect(done.headers.get('location')).toBe('https://client.example.com/cb?code=1')
+	})
+
+	// A flow that keeps returning pages must not earn a fresh window at every step.
+	it('keeps the window it began with across a step that returns a page', async () => {
+		vi.useFakeTimers({ now: new Date('2026-12-15T12:00:00Z'), toFake: ['Date'] })
+		try {
+			const app = handler()
+			const { cookie, nonce } = await startFlow(app)
+			const { expiresAt } = await openCookie(cookie)
+			vi.setSystemTime(new Date('2026-12-15T12:10:00Z'))
+			stepRun.mockResolvedValue({ html: '<p>next</p>' })
+
+			const stepped = await postStep(app, { state: nonce }, cookie)
+
+			await expect(openCookie(cookieFrom(stepped))).resolves.toMatchObject({ expiresAt })
+			expect(stepped.headers.getSetCookie().join()).toContain('Max-Age=1200')
+		} finally {
+			vi.useRealTimers()
+		}
 	})
 
 	it('keeps the data as it was when a step leaves none', async () => {

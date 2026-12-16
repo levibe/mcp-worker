@@ -43,7 +43,7 @@ export interface McpWorkerOptions<TEnv extends SignInSecrets, C, P> {
 	server: { name: string; version: string; description?: string }
 	toolCategories: Record<string, ToolDefinition<C>[]>
 	/**
-	 * How users sign in, e.g. `googleSignIn<Env>({ requireAllowedEmails: true })`. Required rather
+	 * How users sign in, e.g. `googleSignIn({ requireAllowedEmails: true })`. Required rather
 	 * than defaulting to Google: a default would have to carry Google's env constraint through
 	 * overloads, and the type errors those produce point nowhere near the cause. The factory infers
 	 * `TEnv` and the props type from here.
@@ -221,13 +221,10 @@ export const createMcpWorker = <TEnv extends SignInSecrets, C, P>(
 			// again, which is the one-time cost of the envelope arriving.
 			if (!isGrantProps(ctx.props)) {
 				return Promise.resolve(
-					new Response(JSON.stringify({ error: 'invalid_token' }), {
-						headers: {
-							'Content-Type': 'application/json',
-							'WWW-Authenticate': 'Bearer error="invalid_token"',
-						},
-						status: 401,
-					}),
+					Response.json(
+						{ error: 'invalid_token' },
+						{ headers: { 'WWW-Authenticate': 'Bearer error="invalid_token"' }, status: 401 },
+					),
 				)
 			}
 			// The provider types props as unknown because it can't know what sign-in wrote. Past the

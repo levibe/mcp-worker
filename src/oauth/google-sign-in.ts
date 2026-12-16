@@ -27,7 +27,8 @@ export interface GoogleHandlerSecrets extends SignInSecrets {
  * `props.upstream` in `createClient` and through `getMcpAuthContext()` in a tool.
  */
 export interface GoogleProps {
-	name: string
+	/** Absent when Google omits it. The grant's label falls back to `email`; this does not. */
+	name?: string
 	email: string
 	accessToken: string
 }
@@ -41,6 +42,9 @@ export interface GoogleSignInOptions {
 	 */
 	requireAllowedEmails?: boolean
 }
+
+/** Google needs the authorize and token-exchange redirect URIs to match exactly. */
+const CALLBACK_PATH = '/callback'
 
 /**
  * ALLOWED_EMAILS as compared: entries trimmed, lowercased, empties dropped. One parser for
@@ -89,7 +93,7 @@ export const googleSignIn = (
 		redirect: getUpstreamAuthorizeUrl({
 			clientId: c.env.GOOGLE_CLIENT_ID,
 			hostedDomain: c.env.HOSTED_DOMAIN,
-			redirectUri: new URL('/callback', c.request.url).href,
+			redirectUri: new URL(CALLBACK_PATH, c.request.url).href,
 			scope: 'email profile',
 			state,
 			upstreamUrl: 'https://accounts.google.com/o/oauth2/v2/auth',
@@ -99,7 +103,7 @@ export const googleSignIn = (
 	steps: [
 		{
 			method: 'GET',
-			path: '/callback',
+			path: CALLBACK_PATH,
 			run: async (c, { params }) => {
 				const code = params.code
 				if (!code) {
@@ -114,7 +118,7 @@ export const googleSignIn = (
 					clientSecret: c.env.GOOGLE_CLIENT_SECRET,
 					code,
 					grantType: 'authorization_code',
-					redirectUri: new URL('/callback', c.request.url).href,
+					redirectUri: new URL(CALLBACK_PATH, c.request.url).href,
 					upstreamUrl: 'https://accounts.google.com/o/oauth2/token',
 				})
 				if (googleErrResponse) {
@@ -141,7 +145,7 @@ export const googleSignIn = (
 					verified_email: verifiedEmail,
 				} = (await userResponse.json()) as {
 					id: string
-					name: string
+					name?: string
 					email: string
 					verified_email?: boolean
 				}

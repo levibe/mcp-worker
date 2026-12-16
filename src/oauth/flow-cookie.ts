@@ -16,6 +16,12 @@ export interface FlowRecord {
 	request: Record<string, unknown>
 	/** The adapter's own state between steps. JSON only: it round-trips through a cookie. */
 	data: Record<string, unknown>
+	/**
+	 * When the flow lapses, in epoch seconds, fixed when it begins and carried through every
+	 * reseal. Checked on open, because `Max-Age` binds only the browser: without it a copied value
+	 * would open forever, and a flow that keeps returning pages would earn a fresh window each step.
+	 */
+	expiresAt: number
 }
 
 /**
@@ -33,7 +39,7 @@ export const FLOW_COOKIE = '__Host-mcp-auth-flow'
  * genuine interruption. The record is cleared the moment a flow finishes, so what this bounds is
  * only how long an abandoned flow stays resumable by the browser that abandoned it.
  */
-export const FLOW_MAX_AGE_SECONDS = 1_800
+const FLOW_MAX_AGE_SECONDS = 1_800
 
 /**
  * Browsers drop a cookie over 4096 bytes, name and attributes included, and they drop it
@@ -53,6 +59,15 @@ const HKDF_INFO = 'mcp-worker sign-in flow record v1'
 const ADDITIONAL_DATA = new TextEncoder().encode(FLOW_COOKIE)
 
 const IV_BYTES = 12
+
+const nowSeconds = () => Math.floor(Date.now() / 1_000)
+
+/** The `expiresAt` of a flow beginning now. */
+export const flowExpiry = (): number => nowSeconds() + FLOW_MAX_AGE_SECONDS
+
+/** What is left of a record's window, for the cookie that carries it. */
+export const flowSecondsLeft = (record: FlowRecord): number =>
+	Math.max(0, record.expiresAt - nowSeconds())
 
 const flowKey = async (secret: string): Promise<CryptoKey> => {
 	if (!secret) {
@@ -112,9 +127,9 @@ export const sealFlow = async (record: FlowRecord, secret: string): Promise<stri
 }
 
 /**
- * Decrypts and narrows a cookie value. Throws on anything that is not a record this deployment
- * sealed: bad base64, a failed authentication tag (tampered, or sealed under another key), or a
- * payload missing the fields every record carries.
+ * Decrypts and narrows a cookie value. Throws on anything that is not a live record this
+ * deployment sealed: bad base64, a failed authentication tag (tampered, or sealed under another
+ * key), a payload missing the fields every record carries, or one past its `expiresAt`.
  */
 export const openFlow = async (value: string, secret: string): Promise<FlowRecord> => {
 	const sealed = fromBase64Url(value)
@@ -132,11 +147,20 @@ export const openFlow = async (value: string, secret: string): Promise<FlowRecor
 		typeof record.nonce !== 'string' ||
 		!record.nonce ||
 		!isRecord(record.request) ||
-		!isRecord(record.data)
+		!isRecord(record.data) ||
+		typeof record.expiresAt !== 'number'
 	) {
 		throw new Error('The flow record is missing a field every record carries')
 	}
-	return { nonce: record.nonce, request: record.request, data: record.data }
+	if (record.expiresAt <= nowSeconds()) {
+		throw new Error('The flow record has expired')
+	}
+	return {
+		nonce: record.nonce,
+		request: record.request,
+		data: record.data,
+		expiresAt: record.expiresAt,
+	}
 }
 
 /**

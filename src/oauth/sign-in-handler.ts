@@ -1,8 +1,16 @@
 import type { AuthRequest, OAuthHelpers } from '@cloudflare/workers-oauth-provider'
 import { type Context, Hono } from 'hono'
 import { getCookie } from 'hono/cookie'
-import { FLOW_COOKIE, FLOW_MAX_AGE_SECONDS, flowCookie, openFlow, sealFlow } from './flow-cookie'
+import {
+	FLOW_COOKIE,
+	flowCookie,
+	flowExpiry,
+	flowSecondsLeft,
+	openFlow,
+	sealFlow,
+} from './flow-cookie'
 import type { FlowRecord } from './flow-cookie'
+import { NO_FRAMING_HEADERS } from './framing'
 import { isRecord } from './narrow'
 import {
 	clientIdAlreadyApproved,
@@ -212,7 +220,8 @@ const text = (message: string, status: number) =>
 	new Response(message, { status, headers: { 'Content-Type': 'text/plain; charset=UTF-8' } })
 
 /**
- * Builds the response for a page descriptor around headers that already carry its cookies.
+ * Builds the response for a page descriptor, carrying the sealed flow cookie for what is left of
+ * the record's window, and any cookies already on `headers`.
  *
  * The shell builds every response itself, and both details below are traps an adapter returning
  * its own `Response` would walk into. A `Headers` with `append` rather than an object literal,
@@ -220,15 +229,18 @@ const text = (message: string, status: number) =>
  * on POST /authorize that would silently drop the approval cookie. And never `Response.redirect`,
  * whose headers are immutable, so appending a cookie to one throws and the user gets a bare 500.
  */
-const pageResponse = (page: SignInPage, headers: Headers): Response => {
+const pageResponse = (
+	page: SignInPage,
+	record: FlowRecord,
+	sealed: string,
+	headers = new Headers(),
+): Response => {
+	headers.append('Set-Cookie', flowCookie(sealed, flowSecondsLeft(record)))
 	if ('redirect' in page) {
 		headers.set('location', page.redirect)
 		return new Response(null, { headers, status: 302 })
 	}
-	// A page in a sign-in is the clickjacking shape: a button under someone else's decoy.
-	headers.set('Content-Security-Policy', "frame-ancestors 'none'")
 	headers.set('Content-Type', 'text/html; charset=utf-8')
-	headers.set('X-Frame-Options', 'DENY')
 	return new Response(page.html, { headers, status: 200 })
 }
 
@@ -265,8 +277,7 @@ export const createSignInHandler = <TEnv extends SignInSecrets, P>(
 	// most: nothing on these routes has a reason to be framed.
 	app.use('*', async (c, next) => {
 		await next()
-		c.res.headers.set('Content-Security-Policy', "frame-ancestors 'none'")
-		c.res.headers.set('X-Frame-Options', 'DENY')
+		for (const [name, value] of Object.entries(NO_FRAMING_HEADERS)) c.res.headers.set(name, value)
 	})
 
 	/**
@@ -316,12 +327,10 @@ export const createSignInHandler = <TEnv extends SignInSecrets, P>(
 		// here would be a bare 500 anyone could probe for with one form field. Not only forged input
 		// lands here: a missing COOKIE_ENCRYPTION_KEY throws too, reported to the caller as their
 		// mistake. The log line carries the real reason either way.
+		const record: FlowRecord = { nonce, request, data: begun.data ?? {}, expiresAt: flowExpiry() }
 		let sealed: string
 		try {
-			sealed = await sealFlow(
-				{ nonce, request, data: begun.data ?? {} },
-				c.env.COOKIE_ENCRYPTION_KEY,
-			)
+			sealed = await sealFlow(record, c.env.COOKIE_ENCRYPTION_KEY)
 		} catch (error) {
 			// The client id makes an oversized request diagnosable: the record is capped at what a
 			// cookie can hold, and a client with a very long `state` or redirect URI is the case.
@@ -332,9 +341,7 @@ export const createSignInHandler = <TEnv extends SignInSecrets, P>(
 			return text('Invalid request', 400)
 		}
 
-		const headers = new Headers(approvalHeaders)
-		headers.append('Set-Cookie', flowCookie(sealed, FLOW_MAX_AGE_SECONDS))
-		return pageResponse(begun, headers)
+		return pageResponse(begun, record, sealed, new Headers(approvalHeaders))
 	}
 
 	/**
@@ -416,12 +423,12 @@ export const createSignInHandler = <TEnv extends SignInSecrets, P>(
 			oauthReqInfo = await c.env.OAUTH_PROVIDER.parseAuthRequest(c.req.raw)
 		} catch (error) {
 			console.warn('parseAuthRequest rejected the request:', reasonFor(error))
-			return c.text('Invalid authorization request', 400)
+			return text('Invalid authorization request', 400)
 		}
 
 		const { clientId } = oauthReqInfo
 		if (!clientId) {
-			return c.text('Invalid request', 400)
+			return text('Invalid request', 400)
 		}
 
 		if (await clientIdAlreadyApproved(c.req.raw, clientId, c.env.COOKIE_ENCRYPTION_KEY)) {
@@ -459,12 +466,12 @@ export const createSignInHandler = <TEnv extends SignInSecrets, P>(
 			approval = await parseRedirectApproval(c.req.raw, c.env.COOKIE_ENCRYPTION_KEY)
 		} catch (error) {
 			console.warn('parseRedirectApproval rejected the request:', reasonFor(error))
-			return c.text('Invalid request', 400)
+			return text('Invalid request', 400)
 		}
 
 		const { state, headers } = approval
 		if (!isRecord(state.oauthReqInfo)) {
-			return c.text('Invalid request', 400)
+			return text('Invalid request', 400)
 		}
 
 		// The approval cookie rides on this redirect alongside the flow cookie, which is the whole
@@ -522,27 +529,27 @@ export const createSignInHandler = <TEnv extends SignInSecrets, P>(
 			// A step that throws — an upstream timing out, a bug — answers a fixed message rather
 			// than Hono's bare 500, and the reason goes to the log at error: reaching a step costs a
 			// valid flow cookie, so these are not a stream anyone can produce at will.
-			let result: SignInStepResult<P>
-			let sealed: string | undefined
-			try {
-				result = await step.run(adapterContext(c), { data: record.data, params, state })
-				if (!('finish' in result) && !('refuse' in result)) {
-					sealed = await sealFlow(
-						{ ...record, data: result.data ?? record.data },
-						c.env.COOKIE_ENCRYPTION_KEY,
-					)
-				}
-			} catch (error) {
+			const failed = (error: unknown) => {
 				console.error(`Sign-in step ${step.method} ${step.path} failed:`, reasonFor(error))
 				return text('Sign-in failed', 502)
 			}
-
+			let result: SignInStepResult<P>
+			try {
+				result = await step.run(adapterContext(c), { data: record.data, params, state })
+			} catch (error) {
+				return failed(error)
+			}
 			if ('finish' in result) return finish(c, record, result.finish)
 			if ('refuse' in result) return text(result.refuse.message, result.refuse.status)
 
-			const headers = new Headers()
-			headers.append('Set-Cookie', flowCookie(sealed!, FLOW_MAX_AGE_SECONDS))
-			return pageResponse(result, headers)
+			const next: FlowRecord = { ...record, data: result.data ?? record.data }
+			let sealed: string
+			try {
+				sealed = await sealFlow(next, c.env.COOKIE_ENCRYPTION_KEY)
+			} catch (error) {
+				return failed(error)
+			}
+			return pageResponse(result, next, sealed)
 		})
 	}
 
