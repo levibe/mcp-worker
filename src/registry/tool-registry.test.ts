@@ -219,6 +219,76 @@ describe('registerTools', () => {
 	})
 })
 
+describe('registerTools annotations', () => {
+	const annotationsRegisteredFor = (tool: ToolDefinition<StubClient>) => {
+		const server = stubServer()
+
+		register(server, [tool])
+
+		const [, config] = server.registerTool.mock.calls[0] as unknown as [
+			string,
+			{ annotations: unknown },
+		]
+
+		return config.annotations
+	}
+
+	it.each([
+		['read', { readOnlyHint: true }],
+		['stage', { readOnlyHint: false }],
+		['write', { readOnlyHint: false }],
+		['delete', { readOnlyHint: false, destructiveHint: true }],
+	] as const)(
+		'derives the hints of a %s tool that states none from its level',
+		(level, expected) => {
+			expect(annotationsRegisteredFor(levelledTool(`${level}_tool`, level))).toEqual(expected)
+		},
+	)
+
+	it('passes the hints a definition states alongside the derived ones', () => {
+		const tool = {
+			...levelledTool('create_note', 'write'),
+			annotations: {
+				title: 'Create note',
+				destructiveHint: false,
+				idempotentHint: false,
+				openWorldHint: false,
+			},
+		}
+
+		expect(annotationsRegisteredFor(tool)).toEqual({
+			title: 'Create note',
+			readOnlyHint: false,
+			destructiveHint: false,
+			idempotentHint: false,
+			openWorldHint: false,
+		})
+	})
+
+	// The type refuses both of these, so they arrive only through a cast or plain JavaScript; a
+	// hint contradicting the level would let a client run the tool without asking.
+	it('keeps a write from claiming to be read-only', () => {
+		const tool = {
+			...levelledTool('update_ticket', 'write'),
+			annotations: { readOnlyHint: true } as ToolDefinition<StubClient>['annotations'],
+		}
+
+		expect(annotationsRegisteredFor(tool)).toEqual({ readOnlyHint: false })
+	})
+
+	it('keeps a delete from claiming to be additive', () => {
+		const tool = {
+			...levelledTool('delete_ticket', 'delete'),
+			annotations: { destructiveHint: false },
+		}
+
+		expect(annotationsRegisteredFor(tool)).toEqual({
+			readOnlyHint: false,
+			destructiveHint: true,
+		})
+	})
+})
+
 describe('registerAllTools', () => {
 	// The runtime backstop for a category that lands in toolCategories before the shipped
 	// TOOL_CEILINGS names it. A consumer's config test fails its validate on that drift; this
