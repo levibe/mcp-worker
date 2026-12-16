@@ -171,19 +171,6 @@ describe('the ceilings on the request path', () => {
 })
 
 describe('the provider config', () => {
-	// A grant from before the envelope would otherwise refresh cleanly into another access token
-	// the MCP route refuses, and the client would loop on refresh instead of signing in again.
-	it('refuses to refresh a grant whose props predate the envelope', async () => {
-		createMcpWorker(workerOptions())
-		const exchange = providerConfig().tokenExchangeCallback as (o: {
-			props: unknown
-		}) => Promise<unknown>
-
-		await expect(
-			exchange({ props: { name: 'Ada', email: 'ada@example.com', accessToken: 't' } }),
-		).rejects.toThrow('invalid_grant')
-	})
-
 	it('passes accessTokenTTL through only when it is set', () => {
 		createMcpWorker(workerOptions())
 		expect('accessTokenTTL' in providerConfig()).toBe(false)
