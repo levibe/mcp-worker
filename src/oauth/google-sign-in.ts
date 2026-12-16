@@ -129,10 +129,8 @@ export const googleSignIn = (
 					},
 				})
 				if (!userResponse.ok) {
-					console.warn(
-						`Google userinfo answered ${userResponse.status}:`,
-						await userResponse.text(),
-					)
+					// The status only: the body is upstream text about this sign-in, and the log outlives it.
+					console.warn(`Google userinfo answered ${userResponse.status}`)
 					return { refuse: { status: 500, message: 'Failed to fetch user info' } }
 				}
 
@@ -212,7 +210,8 @@ export const googleSignIn = (
 				}
 
 				return {
-					finish: { userId: id, label: name, props: { accessToken, email, name } },
+					// Google can omit `name`, and the grant needs a label, so the address stands in.
+					finish: { userId: id, label: name || email, props: { accessToken, email, name } },
 				}
 			},
 		},

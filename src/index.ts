@@ -1,4 +1,4 @@
-import OAuthProvider from '@cloudflare/workers-oauth-provider'
+import OAuthProvider, { OAuthError } from '@cloudflare/workers-oauth-provider'
 import { McpServer, type ServerOptions } from '@modelcontextprotocol/server'
 import { createMcpHandler } from 'agents/mcp/server'
 import { isRecord } from './oauth/narrow'
@@ -248,5 +248,16 @@ export const createMcpWorker = <TEnv extends SignInSecrets, C, P>(
 		clientRegistrationTTL: options.clientRegistrationTTL ?? 34_560_000,
 		refreshTokenTTL: options.refreshTokenTTL ?? 7_776_000,
 		tokenEndpoint: '/token',
+		// A grant minted before the props envelope still refreshes cleanly on its own, and its new
+		// access token answers 401 on the MCP route all the same, so a client would refresh and retry
+		// in a loop and never sign in again. Refusing the refresh as invalid_grant is what sends it
+		// back through /authorize.
+		tokenExchangeCallback: ({ props }) => {
+			if (!isGrantProps(props)) {
+				throw new OAuthError('invalid_grant', {
+					description: 'This grant predates the current sign-in; sign in again',
+				})
+			}
+		},
 	})
 }

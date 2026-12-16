@@ -608,6 +608,17 @@ export async function parseRedirectApproval(
 		throw new Error('Invalid request method. Expected POST.')
 	}
 
+	// The approval must come from our own dialog, and the Origin header is what says so. Nothing in
+	// the form proves it: the state is unsigned base64 that any page can write, so without this a
+	// cross-site page can auto-submit an approval for a client it registered itself, collect the
+	// approval cookie on the victim's browser, and ride a silent upstream consent through to a code
+	// sent to its own redirect URI. Browsers send Origin on every POST, so a missing one is refused
+	// too rather than read as "probably fine". Don't give the dialog a `no-referrer` policy: under
+	// it the browser sends `Origin: null` even on a same-origin POST, and every approval fails.
+	if (request.headers.get('Origin') !== new URL(request.url).origin) {
+		throw new Error('Approval was not submitted from this origin.')
+	}
+
 	let state: Record<string, unknown> & { oauthReqInfo?: unknown }
 	let clientId: string
 

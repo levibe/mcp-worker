@@ -12,7 +12,14 @@ import { createMcpHandler } from 'agents/mcp/server'
 import { createMcpWorker, googleSignIn, type McpWorkerOptions } from './index'
 import { toolFactory } from './registry/tool-registry'
 
-vi.mock('@cloudflare/workers-oauth-provider', () => ({ default: vi.fn() }))
+vi.mock('@cloudflare/workers-oauth-provider', () => ({
+	default: vi.fn(),
+	OAuthError: class extends Error {
+		constructor(readonly code: string) {
+			super(code)
+		}
+	},
+}))
 vi.mock('agents/mcp/server', () => ({ createMcpHandler: vi.fn() }))
 
 type StubClient = { readonly kind: 'stub' }
@@ -163,6 +170,20 @@ describe('the ceilings on the request path', () => {
 })
 
 describe('the provider config', () => {
+	// A grant from before the envelope would otherwise refresh cleanly into another access token
+	// the MCP route refuses, and the client would loop on refresh instead of signing in again.
+	it('refuses to refresh a grant whose props predate the envelope', () => {
+		createMcpWorker(workerOptions())
+		const exchange = providerConfig().tokenExchangeCallback as (o: { props: unknown }) => void
+
+		expect(() =>
+			exchange({ props: { name: 'Ada', email: 'ada@example.com', accessToken: 't' } }),
+		).toThrow('invalid_grant')
+		expect(() =>
+			exchange({ props: { user: { id: 'user-1', label: 'Ada' }, upstream: {} } }),
+		).not.toThrow()
+	})
+
 	it('defaults the TTLs and the route the way the docs say', () => {
 		createMcpWorker(workerOptions())
 

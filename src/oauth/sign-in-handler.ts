@@ -201,6 +201,14 @@ export const createSignInHandler = <TEnv extends SignInSecrets, P>(
 
 	const app = new Hono<{ Bindings: SignInBindings<TEnv> }>()
 
+	// Every response refuses framing, error pages included, not only the html pages that need it
+	// most: nothing on these routes has a reason to be framed.
+	app.use('*', async (c, next) => {
+		await next()
+		c.res.headers.set('Content-Security-Policy', "frame-ancestors 'none'")
+		c.res.headers.set('X-Frame-Options', 'DENY')
+	})
+
 	/**
 	 * The adapter's gate. A gate that throws (say, reading a flag from KV during an outage) answers
 	 * the same fixed 502 as a step that throws, rather than a bare 500.
@@ -255,8 +263,10 @@ export const createSignInHandler = <TEnv extends SignInSecrets, P>(
 				c.env.COOKIE_ENCRYPTION_KEY,
 			)
 		} catch (error) {
+			// The client id makes an oversized request diagnosable: the record is capped at what a
+			// cookie can hold, and a client with a very long `state` or redirect URI is the case.
 			console.warn(
-				'The authorization request could not be sealed into the flow cookie:',
+				`The authorization request from client ${String(request.clientId)} could not be sealed into the flow cookie:`,
 				reasonFor(error),
 			)
 			return text('Invalid request', 400)
@@ -286,6 +296,13 @@ export const createSignInHandler = <TEnv extends SignInSecrets, P>(
 	): Promise<Response> => {
 		if (typeof identity.userId !== 'string' || !identity.userId || identity.userId.includes(':')) {
 			console.error('Sign-in finished with a userId the provider cannot carry')
+			return text('Sign-in failed', 500)
+		}
+		// Checked here rather than left to the MCP route, because a grant missing either one is minted
+		// fine and then answers 401 on every call, and signing in again mints the same broken grant.
+		// `props` can't be undefined: the grant is JSON, so an undefined value drops the key entirely.
+		if (typeof identity.label !== 'string' || identity.props === undefined) {
+			console.error('Sign-in finished without a label or props')
 			return text('Sign-in failed', 500)
 		}
 

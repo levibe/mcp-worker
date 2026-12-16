@@ -166,6 +166,14 @@ beforeEach(async () => {
 })
 
 describe('GET /callback', () => {
+	it('refuses framing on an error page too, not only the dialog', async () => {
+		const response = await callback({})
+
+		expect(response.status).toBe(400)
+		expect(response.headers.get('Content-Security-Policy')).toBe("frame-ancestors 'none'")
+		expect(response.headers.get('X-Frame-Options')).toBe('DENY')
+	})
+
 	describe('a state it cannot trust', () => {
 		beforeEach(() => {
 			// The mismatch and the unopenable cookie log their real reason. Silenced so a passing
@@ -271,7 +279,7 @@ describe('GET /callback', () => {
 			const response = await callback({ state: validState, code: 'google-code' })
 
 			expect(response.status).toBe(500)
-			// Fixed, so Google's own text reaches the log and never the caller.
+			// Fixed, and Google's text reaches neither the caller nor the log: only the status is logged.
 			await expect(response.text()).resolves.toBe('Failed to fetch user info')
 			expect(console.warn).toHaveBeenCalledWith('Google userinfo answered 401')
 			expect(completeAuthorization).not.toHaveBeenCalled()
@@ -735,6 +743,18 @@ describe('GET /callback', () => {
 		// it — unset ALLOWED_EMAILS admitting anyone is pinned in the ALLOWED_EMAILS block.
 	})
 
+	it('labels the grant with the address when Google omits the name', async () => {
+		userinfoResponse = () =>
+			Response.json({ verified_email: true, id: 'google-user-1', email: 'ada@example.com' })
+
+		const response = await callback({ state: validState, code: 'google-code' })
+
+		expect(response.status).toBe(302)
+		expect(completeAuthorization).toHaveBeenCalledWith(
+			expect.objectContaining({ metadata: { label: 'ada@example.com' } }),
+		)
+	})
+
 	it('completes the authorization and redirects the client back to its own callback', async () => {
 		const response = await callback({ state: validState, code: 'google-code' })
 
@@ -1001,7 +1021,7 @@ describe('/authorize', () => {
 			expect(response.status).toBe(400)
 			await expect(response.text()).resolves.toBe('Invalid request')
 			expect(warn).toHaveBeenCalledWith(
-				'The authorization request could not be sealed into the flow cookie:',
+				'The authorization request from client test-client could not be sealed into the flow cookie:',
 				expect.stringMatching(/./),
 			)
 		})

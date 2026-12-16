@@ -17,8 +17,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 - **Breaking:** a grant's props are an envelope, `{ user: { id, label }, upstream }`. Grants issued before the upgrade answer `invalid_token`, so their users sign in again once.
 - The OAuth `state` is a bare nonce; the authorization request travels in an encrypted `__Host-mcp-auth-flow` cookie instead.
 - Sign-in cookies are renamed with the `__Host-` prefix, so a sibling host can't plant one. Sign-ins in progress at upgrade fail once, and approved clients see the approval dialog once more.
-- The approval dialog refuses to be framed.
-- A failed Google userinfo call answers a fixed message; Google's response text goes to the log only.
+- Every response from the sign-in routes refuses to be framed.
+- `POST /authorize` refuses an approval whose `Origin` isn't the server's own, so another site can't approve a client on a user's behalf.
+- A failed Google userinfo call answers a fixed message. Failed Google calls log only the status (and the OAuth error code for the token exchange), not the response body.
 
 ### Removed
 

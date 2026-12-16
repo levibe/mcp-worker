@@ -338,10 +338,13 @@ describe('a step', () => {
 })
 
 describe('finishing a flow', () => {
-	const finishWith = async (userId: string) => {
+	const finishWith = async (
+		userId: string,
+		identity: { label?: unknown; props?: unknown } = { label: 'Ada', props: { who: 'ada' } },
+	) => {
 		const app = handler()
 		const { cookie, nonce } = await startFlow(app)
-		doneRun.mockResolvedValue({ finish: { userId, label: 'Ada', props: { who: 'ada' } } })
+		doneRun.mockResolvedValue({ finish: { userId, ...identity } } as never)
 		return app.request(`${origin}/done?state=${nonce}`, { headers: { cookie } }, env())
 	}
 
@@ -375,6 +378,39 @@ describe('finishing a flow', () => {
 			expect(completeAuthorization).not.toHaveBeenCalled()
 		},
 	)
+})
+
+describe('finishing without a label or props', () => {
+	// Each would mint a grant the MCP route refuses on every call, and signing in again would mint
+	// the same one, so it is refused before the provider writes it.
+	it.each([
+		['a missing label', { props: { who: 'ada' } }],
+		['undefined props', { label: 'Ada' }],
+	])('refuses %s', async (_name, identity) => {
+		const app = handler()
+		const { cookie, nonce } = await startFlow(app)
+		doneRun.mockResolvedValue({ finish: { userId: 'user-1', ...identity } } as never)
+		const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+
+		const response = await app.request(
+			`${origin}/done?state=${nonce}`,
+			{ headers: { cookie } },
+			env(),
+		)
+
+		expect(response.status).toBe(500)
+		expect(error).toHaveBeenCalledWith('Sign-in finished without a label or props')
+		expect(completeAuthorization).not.toHaveBeenCalled()
+	})
+})
+
+describe('framing', () => {
+	it('refuses framing on a plain error response too', async () => {
+		const response = await handler().request(`${origin}/done`, undefined, env())
+
+		expect(response.headers.get('Content-Security-Policy')).toBe("frame-ancestors 'none'")
+		expect(response.headers.get('X-Frame-Options')).toBe('DENY')
+	})
 })
 
 describe('the gate', () => {
