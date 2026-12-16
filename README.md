@@ -214,11 +214,29 @@ Handlers return the client's result and pass a worded confirmation as the final 
 }
 ```
 
+## Server and handler options
+
+`serverOptions` goes to `new McpServer` and `handlerOptions` to `createMcpHandler`:
+
+```ts
+export default createMcpWorker({
+	// …
+	serverOptions: { instructions: 'Search before you create.', maxToolInputElements: 2_000 },
+	handlerOptions: { maxRequestBodySize: 256 * 1024 },
+})
+```
+
+`maxToolInputElements` defaults to 10,000. A tool call whose arguments hold more array elements and object members than that answers `isError` without the tool running. The SDK leaves it unlimited, and validating a large invalid input can exhaust a Worker's memory well inside the 4 MiB body limit (GHSA-46jr-4wx8-v453). Raise it for a tool that takes bulk input; `Infinity` turns it off.
+
+`maxRequestBodySize` applies only to clients on MCP revision 2026-07-28. `agents` serves 2025-era clients through its own compatibility lane, which reads up to 4 MiB whatever you set; `handlerOptions: { legacy: 'reject' }` closes that lane and turns those clients away.
+
+`cacheHints`, `route`, `allowedOriginHostnames` and the auth context have their own options, so `serverOptions` and `handlerOptions` don't take them.
+
 ## Peer dependencies and the two-zod hazard
 
 Everything whose types or instances cross the package boundary is a peer, never a dependency: zod, `@modelcontextprotocol/server`, and optionally `agents`, `hono`, and `@cloudflare/workers-oauth-provider`. zod is the load-bearing one. `ZodRawShape` crosses in `ToolDefinition.schema`, and two zod instances break `instanceof` and inference in ways that surface far from the cause. After installing, `pnpm why zod` should find exactly one version.
 
-`@modelcontextprotocol/server` must be 2.3.0 or later, the first release with `maxToolInputElements`. `agents` pins its own server peer to one exact version, 2.0.0 throughout 0.20.x, so pnpm reports an unmet peer for any other. Allow the version you install in `pnpm-workspace.yaml`:
+`@modelcontextprotocol/server` must be 2.3.0 or later, the first release with `maxToolInputElements` (see "Server and handler options"). `agents` pins its own server peer to one exact version, 2.0.0 throughout 0.20.x, so pnpm reports an unmet peer for any other. Allow the version you install in `pnpm-workspace.yaml`:
 
 ```yaml
 peerDependencyRules:

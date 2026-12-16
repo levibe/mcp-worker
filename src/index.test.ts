@@ -8,7 +8,9 @@
 
 import { beforeEach, describe, expect, expectTypeOf, it, vi } from 'vitest'
 import OAuthProvider, { getOAuthApi } from '@cloudflare/workers-oauth-provider'
+import { InMemoryTransport, McpServer } from '@modelcontextprotocol/server'
 import { createMcpHandler } from 'agents/mcp/server'
+import { z } from 'zod'
 import {
 	createMcpWorker,
 	googleSignIn,
@@ -28,6 +30,17 @@ vi.mock('@cloudflare/workers-oauth-provider', () => ({
 	},
 }))
 vi.mock('agents/mcp/server', () => ({ createMcpHandler: vi.fn() }))
+// A spy that still builds the real server, so a test can read what the factory handed the
+// constructor and also call a tool on the server it got.
+vi.mock('@modelcontextprotocol/server', async (importOriginal) => {
+	const actual = await importOriginal<typeof import('@modelcontextprotocol/server')>()
+	return {
+		...actual,
+		McpServer: vi.fn(function (...args: ConstructorParameters<typeof actual.McpServer>) {
+			return new actual.McpServer(...args)
+		}),
+	}
+})
 
 type StubClient = { readonly kind: 'stub' }
 
@@ -67,6 +80,7 @@ const workerOptions = (
 
 const providerMock = vi.mocked(OAuthProvider)
 const handlerMock = vi.mocked(createMcpHandler)
+const serverMock = vi.mocked(McpServer)
 
 /** The config object the factory handed the OAuth provider. */
 const providerConfig = () =>
@@ -97,6 +111,7 @@ beforeEach(() => {
 	// first test's config forever. Cleared by hand for that reason.
 	providerMock.mockClear()
 	handlerMock.mockClear()
+	serverMock.mockClear()
 	servers = []
 	// The mock plays the one part of the real handler this file depends on: it invokes the
 	// server factory once per call, the way the real one builds a server per request.
@@ -455,5 +470,134 @@ describe('the route and the origin allowlist', () => {
 			Record<string, unknown>,
 		]
 		expect('allowedOriginHostnames' in handlerOptions).toBe(false)
+	})
+})
+
+describe('the server and handler options', () => {
+	/** The options the factory handed `new McpServer` for its first request. */
+	const serverOptionsGiven = () => serverMock.mock.calls[0][1] as Record<string, unknown>
+
+	/** The options the factory handed `createMcpHandler` for its first request. */
+	const handlerOptionsGiven = () =>
+		(handlerMock.mock.calls[0] as unknown as [unknown, Record<string, unknown>])[1]
+
+	it('hands the server its own options alongside the info, with the default limit and cacheHints', async () => {
+		createMcpWorker(workerOptions({ serverOptions: { instructions: 'Use the widget tools.' } }))
+
+		await fetchOnce()
+
+		expect(serverMock.mock.calls[0][0]).toEqual({ name: 'Widget Server', version: '1.0.0' })
+		expect(serverOptionsGiven()).toEqual({
+			instructions: 'Use the widget tools.',
+			maxToolInputElements: 10_000,
+			cacheHints: { 'tools/list': { ttlMs: 300_000, cacheScope: 'private' } },
+		})
+	})
+
+	it("keeps a deployment's own limit and cacheHints", async () => {
+		const cacheHints = { 'tools/list': { ttlMs: 60_000, cacheScope: 'private' as const } }
+		createMcpWorker(workerOptions({ serverOptions: { maxToolInputElements: 50 }, cacheHints }))
+
+		await fetchOnce()
+
+		expect(serverOptionsGiven()).toMatchObject({ maxToolInputElements: 50, cacheHints })
+	})
+
+	// Spread alone would let an explicit undefined erase the default; Infinity is the off switch.
+	it('keeps the default when the limit is given as undefined', async () => {
+		createMcpWorker(workerOptions({ serverOptions: { maxToolInputElements: undefined } }))
+
+		await fetchOnce()
+
+		expect(serverOptionsGiven().maxToolInputElements).toBe(10_000)
+	})
+
+	it('hands the handler its options, with the route the factory owns', async () => {
+		const onerror = vi.fn()
+		createMcpWorker(
+			workerOptions({
+				route: '/tools',
+				handlerOptions: { maxRequestBodySize: 65_536, onerror },
+			}),
+		)
+
+		await fetchOnce('/tools')
+
+		expect(handlerOptionsGiven()).toEqual({
+			maxRequestBodySize: 65_536,
+			onerror,
+			route: '/tools',
+		})
+	})
+
+	it('refuses the options it owns through types', () => {
+		expectTypeOf<
+			NonNullable<McpWorkerOptions<StubEnv, StubClient, StubProps>['serverOptions']>
+		>().not.toHaveProperty('cacheHints')
+		expectTypeOf<
+			NonNullable<McpWorkerOptions<StubEnv, StubClient, StubProps>['handlerOptions']>
+		>().not.toHaveProperty('route')
+		expectTypeOf<
+			NonNullable<McpWorkerOptions<StubEnv, StubClient, StubProps>['handlerOptions']>
+		>().not.toHaveProperty('authContext')
+	})
+
+	describe('a tool input over the limit', () => {
+		const tagWidgets = vi.fn(async () => ({}))
+		const categories = {
+			widgets: [
+				createTool('tag_widgets', 'read', 'Tag widgets', { ids: z.array(z.string()) }, tagWidgets),
+			],
+		}
+
+		/** Calls a tool, in process, on the server the factory built for one request. */
+		const callTool = async (args: unknown) => {
+			await fetchOnce()
+			const [client, transport] = InMemoryTransport.createLinkedPair()
+			const response = new Promise<unknown>((resolve) => {
+				client.onmessage = resolve
+			})
+			await (servers[0] as McpServer).connect(transport)
+			await client.send({
+				jsonrpc: '2.0',
+				id: 1,
+				method: 'tools/call',
+				params: { name: 'tag_widgets', arguments: args },
+			})
+			return (await response) as { result: { isError?: boolean; content: { text: string }[] } }
+		}
+
+		beforeEach(() => tagWidgets.mockClear())
+
+		// `ids` itself is one member, so 10,000 ids is 10,001 elements.
+		it('is refused by default before the tool runs', async () => {
+			createMcpWorker(workerOptions({ toolCategories: categories }))
+
+			const { result } = await callTool({ ids: Array.from({ length: 10_000 }, () => 'w') })
+
+			expect(result.isError).toBe(true)
+			expect(result.content[0].text).toContain('more than the maximum of 10000 elements')
+			expect(tagWidgets).not.toHaveBeenCalled()
+		})
+
+		it('runs the tool at the limit', async () => {
+			createMcpWorker(workerOptions({ toolCategories: categories }))
+
+			const { result } = await callTool({ ids: Array.from({ length: 9_999 }, () => 'w') })
+
+			expect(result.isError).toBeUndefined()
+			expect(tagWidgets).toHaveBeenCalledOnce()
+		})
+
+		it("is measured against a deployment's own limit", async () => {
+			createMcpWorker(
+				workerOptions({ toolCategories: categories, serverOptions: { maxToolInputElements: 3 } }),
+			)
+
+			const { result } = await callTool({ ids: ['a', 'b', 'c'] })
+
+			expect(result.content[0].text).toContain('more than the maximum of 3 elements')
+			expect(tagWidgets).not.toHaveBeenCalled()
+		})
 	})
 })
