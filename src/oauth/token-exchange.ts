@@ -85,7 +85,12 @@ export const createTokenExchange =
 				},
 			})
 		} catch (error) {
-			if (error instanceof SignInExpired) {
+			// By name as well as by class: an adapter built against another copy of this package throws
+			// that copy's class, and missing it would keep a dead grant answering 503 until it lapses.
+			if (
+				error instanceof SignInExpired ||
+				(error instanceof Error && error.name === 'SignInExpired')
+			) {
 				// Revoked as well as refused: the grant still holds the dead session's props, and nothing
 				// else would remove them before the refresh token's TTL. A failed revoke is logged and
 				// does not change the answer — the client is told to sign in again either way.

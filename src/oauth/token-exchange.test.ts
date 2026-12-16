@@ -247,6 +247,24 @@ describe('a refresh that fails', () => {
 		expect(revokeGrant).toHaveBeenCalledWith(env, 'grant-1', 'user-1')
 	})
 
+	it("recognises another copy's SignInExpired by its name", async () => {
+		vi.spyOn(console, 'warn').mockImplementation(() => {})
+		class ForeignExpired extends Error {
+			override name = 'SignInExpired'
+		}
+
+		const error = await refusal(
+			exchangeFor(
+				adapter(() => {
+					throw new ForeignExpired('gone')
+				}),
+			)(options()),
+		)
+
+		expect(error.code).toBe('invalid_grant')
+		expect(revokeGrant).toHaveBeenCalledWith(env, 'grant-1', 'user-1')
+	})
+
 	it('still answers invalid_grant when the revoke itself fails', async () => {
 		vi.spyOn(console, 'warn').mockImplementation(() => {})
 		const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
