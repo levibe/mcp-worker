@@ -9,10 +9,17 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import OAuthProvider from '@cloudflare/workers-oauth-provider'
 import { createMcpHandler } from 'agents/mcp/server'
-import { createMcpWorker, type McpWorkerOptions } from './index'
+import { createMcpWorker, googleSignIn, type McpWorkerOptions } from './index'
 import { toolFactory } from './registry/tool-registry'
 
-vi.mock('@cloudflare/workers-oauth-provider', () => ({ default: vi.fn() }))
+vi.mock('@cloudflare/workers-oauth-provider', () => ({
+	default: vi.fn(),
+	OAuthError: class extends Error {
+		constructor(readonly code: string) {
+			super(code)
+		}
+	},
+}))
 vi.mock('agents/mcp/server', () => ({ createMcpHandler: vi.fn() }))
 
 type StubClient = { readonly kind: 'stub' }
@@ -37,11 +44,14 @@ const toolCategories = {
 	widgets: [createTool('list_widgets', 'read', 'List widgets', {}, async () => ({}))],
 }
 
+type StubProps = { name?: string; email: string; accessToken: string }
+
 const workerOptions = (
-	over: Partial<McpWorkerOptions<StubEnv, StubClient>> = {},
-): McpWorkerOptions<StubEnv, StubClient> => ({
+	over: Partial<McpWorkerOptions<StubEnv, StubClient, StubProps>> = {},
+): McpWorkerOptions<StubEnv, StubClient, StubProps> => ({
 	server: { name: 'Widget Server', version: '1.0.0' },
 	toolCategories,
+	signIn: googleSignIn(),
 	createClient: vi.fn(() => ({ kind: 'stub' as const })),
 	ceilingsFrom: (e) => e.TOOL_CEILINGS,
 	approvalDialog: { name: 'Widget MCP' },
@@ -63,12 +73,16 @@ const providerConfig = () =>
 /** Every server the per-request factory built, in order. */
 let servers: unknown[]
 
-const fetchOnce = (route = '/mcp') =>
-	providerConfig().apiHandlers[route].fetch(
-		new Request(`http://localhost${route}`),
-		env,
-		{} as ExecutionContext,
-	)
+/** What the sign-in shell writes onto every grant. */
+const grantProps = {
+	user: { id: 'google-user-1', label: 'Ada' },
+	upstream: { name: 'Ada', email: 'ada@example.com', accessToken: 'token' },
+}
+
+const fetchOnce = (route = '/mcp', props: unknown = grantProps) =>
+	providerConfig().apiHandlers[route].fetch(new Request(`http://localhost${route}`), env, {
+		props,
+	} as unknown as ExecutionContext)
 
 beforeEach(() => {
 	// restoreMocks in vitest.config.ts does not reach mocks created inside a vi.mock factory,
@@ -99,6 +113,34 @@ describe('per-request construction', () => {
 		expect(servers[0]).not.toBe(servers[1])
 		expect(options.createClient).toHaveBeenCalledTimes(2)
 	})
+
+	it("hands createClient the signed-in user's props", async () => {
+		const options = workerOptions()
+		createMcpWorker(options)
+
+		await fetchOnce()
+
+		expect(options.createClient).toHaveBeenCalledWith(env, grantProps)
+	})
+
+	// Grants issued before props became an envelope carry the bare upstream props. A client built
+	// from one would read `props.user` as undefined mid-call; a 401 makes the client sign in again.
+	it.each([
+		['a grant written before the envelope', grantProps.upstream],
+		['null props', null],
+		['a user without an id', { user: { label: 'Ada' }, upstream: {} }],
+		['no upstream', { user: { id: 'u', label: 'Ada' } }],
+	])('answers invalid_token for %s, building nothing', async (_label, props) => {
+		const options = workerOptions()
+		createMcpWorker(options)
+
+		const response = await fetchOnce('/mcp', props)
+
+		expect(response.status).toBe(401)
+		expect(response.headers.get('WWW-Authenticate')).toBe('Bearer error="invalid_token"')
+		expect(options.createClient).not.toHaveBeenCalled()
+		expect(servers).toHaveLength(0)
+	})
 })
 
 describe('the ceilings on the request path', () => {
@@ -128,6 +170,20 @@ describe('the ceilings on the request path', () => {
 })
 
 describe('the provider config', () => {
+	// A grant from before the envelope would otherwise refresh cleanly into another access token
+	// the MCP route refuses, and the client would loop on refresh instead of signing in again.
+	it('refuses to refresh a grant whose props predate the envelope', () => {
+		createMcpWorker(workerOptions())
+		const exchange = providerConfig().tokenExchangeCallback as (o: { props: unknown }) => void
+
+		expect(() =>
+			exchange({ props: { name: 'Ada', email: 'ada@example.com', accessToken: 't' } }),
+		).toThrow('invalid_grant')
+		expect(() =>
+			exchange({ props: { user: { id: 'user-1', label: 'Ada' }, upstream: {} } }),
+		).not.toThrow()
+	})
+
 	it('defaults the TTLs and the route the way the docs say', () => {
 		createMcpWorker(workerOptions())
 
@@ -159,6 +215,53 @@ describe('the provider config', () => {
 
 		const handler = providerConfig().defaultHandler as { fetch?: unknown }
 		expect(typeof handler.fetch).toBe('function')
+	})
+})
+
+// Compile-time only: the adapter carries the env it reads, and the factory infers one env type
+// that has to satisfy both the adapter and the consumer's own functions, so an Env missing the
+// adapter's secrets is a type error at the call site rather than an undefined secret at sign-in.
+describe('the env the adapter needs', () => {
+	it('is enforced by the type of signIn', () => {
+		// A consumer's real Env: its own secret, and no Google ones.
+		interface EnvWithoutGoogle {
+			COOKIE_ENCRYPTION_KEY: string
+			WIDGET_TOKEN: string
+		}
+		const createClient = (env: EnvWithoutGoogle) => ({
+			kind: 'stub' as const,
+			token: env.WIDGET_TOKEN,
+		})
+
+		const build = () =>
+			createMcpWorker({
+				server: { name: 'Widget Server', version: '1.0.0' },
+				toolCategories,
+				signIn: googleSignIn(),
+				// @ts-expect-error the env googleSignIn reads lacks WIDGET_TOKEN, and this Env lacks the Google secrets
+				createClient,
+				ceilingsFrom: () => undefined,
+				approvalDialog: { name: 'Widget MCP' },
+			})
+
+		expect(typeof build).toBe('function')
+	})
+
+	it('infers the env, client and props without type arguments', () => {
+		createMcpWorker({
+			server: { name: 'Widget Server', version: '1.0.0' },
+			toolCategories,
+			signIn: googleSignIn(),
+			createClient: (_env: StubEnv, props) => {
+				const email: string = props.upstream.email
+				const id: string = props.user.id
+				return { kind: 'stub' as const, email, id }
+			},
+			ceilingsFrom: (e) => e.TOOL_CEILINGS,
+			approvalDialog: { name: 'Widget MCP' },
+		})
+
+		expect(providerMock).toHaveBeenCalledOnce()
 	})
 })
 
