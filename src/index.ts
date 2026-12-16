@@ -222,6 +222,14 @@ export const createMcpWorker = <TEnv extends SignInSecrets, C, P extends A, A = 
 			? { allowedOriginHostnames: options.allowedOriginHostnames }
 			: {}),
 	}
+	// Checked here for the same reason as the limit above: the handler is built per request too.
+	const { maxRequestBodySize } = handlerOptions
+	if (
+		maxRequestBodySize !== undefined &&
+		!(Number.isFinite(maxRequestBodySize) && maxRequestBodySize > 0)
+	) {
+		throw new RangeError('maxRequestBodySize must be a positive, finite number of bytes')
+	}
 	const serverOptions: McpServerOptions = {
 		...options.serverOptions,
 		maxToolInputElements,

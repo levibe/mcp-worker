@@ -502,6 +502,15 @@ describe('the server and handler options', () => {
 		).toThrow(RangeError)
 	})
 
+	it.each([0, -1, Number.NaN, Infinity])(
+		'refuses a body size of %s when the worker is built',
+		(size) => {
+			expect(() =>
+				createMcpWorker(workerOptions({ handlerOptions: { maxRequestBodySize: size } })),
+			).toThrow(RangeError)
+		},
+	)
+
 	// The keys it owns are cast in past the Omit, the way a caller could.
 	it('hands the handler its options, keeping the route, allowlist and auth context its own', async () => {
 		const onerror = vi.fn()
