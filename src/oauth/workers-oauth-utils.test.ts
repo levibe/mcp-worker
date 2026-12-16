@@ -242,13 +242,27 @@ describe('renderApprovalDialog state encoding', () => {
 })
 
 /** The POST /authorize form submission exactly as the approval dialog produces it. */
-const approvalRequest = (state: unknown): Request =>
+const approvalRequest = (state: unknown, origin: string | null = 'https://example.com'): Request =>
 	new Request('https://example.com/authorize', {
 		method: 'POST',
 		body: new URLSearchParams({ state: encodeBase64Json(state) }),
+		headers: origin === null ? {} : { Origin: origin },
 	})
 
 describe('parseRedirectApproval', () => {
+	// The CSRF control on consent: a cross-site page can write any state it likes, so the only
+	// thing that ties a submission to our dialog is the Origin the browser attaches.
+	it.each([
+		['another site', 'https://attacker.example'],
+		['no Origin at all', null],
+	])('refuses an approval from %s', async (_label, origin) => {
+		const state = { oauthReqInfo: { clientId: 'client-a' } }
+
+		await expect(parseRedirectApproval(approvalRequest(state, origin), SECRET)).rejects.toThrow(
+			'Approval was not submitted from this origin.',
+		)
+	})
+
 	// #6 pins the one deliberate divergence from the vendored original, which accepted any
 	// truthy clientId here. A non-string one is not odd-but-usable, it is poison: it would be
 	// written into the approval list, and getApprovedClientsFromCookie discards any list
