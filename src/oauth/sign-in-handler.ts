@@ -127,6 +127,62 @@ export interface SignInAdapter<TEnv, P> {
 	 * flight cannot land past it.
 	 */
 	readonly gate?: (c: SignInContext<TEnv>) => Awaitable<SignInRefusal | undefined>
+	/**
+	 * Runs when a client exchanges a code or a refresh token at `/token`, with the grant's upstream
+	 * props, so a deployment holding an upstream session per grant can refresh it in step with the
+	 * MCP token. Absent, tokens are issued with the props sign-in wrote, unchanged.
+	 *
+	 * Throw `SignInExpired` when the upstream session is gone: the grant is revoked and the client is
+	 * told `invalid_grant`, which sends it back through sign-in. Any other throw answers
+	 * `temporarily_unavailable` and leaves the grant alone, so a passing upstream outage doesn't cost
+	 * the user their connection. Either way no token is issued.
+	 */
+	readonly refresh?: (
+		input: SignInRefreshInput<TEnv, P>,
+	) => Awaitable<SignInRefreshResult<P> | void>
+}
+
+/** The grant a token request is for. */
+export interface SignInGrant {
+	/**
+	 * `authorization_code` is the first token after sign-in, when the upstream session is minutes
+	 * old: an adapter will usually not refresh it then, only split it with `accessTokenUpstream`.
+	 * `refresh_token` is every token after that.
+	 */
+	type: 'authorization_code' | 'refresh_token'
+	grantId: string
+	userId: string
+	clientId: string
+	scope: string[]
+}
+
+/**
+ * `env` is the consumer's env without the provider's helpers: the token endpoint is answered by
+ * the provider itself, which injects `OAUTH_PROVIDER` only into the handlers it calls.
+ */
+export interface SignInRefreshInput<TEnv, P> {
+	readonly env: TEnv
+	readonly upstream: P
+	readonly grant: SignInGrant
+}
+
+/**
+ * `upstream` replaces the grant's upstream props from now on, e.g. a rotated refresh token.
+ * `accessTokenUpstream` is what this one access token carries instead, so a tool can hold an
+ * upstream access token without the grant's refresh token ever reaching it. Absent, the access
+ * token carries the grant's (new or unchanged) upstream props.
+ */
+export interface SignInRefreshResult<P> {
+	upstream?: P
+	accessTokenUpstream?: P
+}
+
+/** Thrown from an adapter's `refresh` when the upstream session is gone for good. */
+export class SignInExpired extends Error {
+	constructor(message = 'The upstream session has ended') {
+		super(message)
+		this.name = 'SignInExpired'
+	}
 }
 
 /**

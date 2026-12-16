@@ -7,13 +7,14 @@
  */
 
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import OAuthProvider from '@cloudflare/workers-oauth-provider'
+import OAuthProvider, { getOAuthApi } from '@cloudflare/workers-oauth-provider'
 import { createMcpHandler } from 'agents/mcp/server'
-import { createMcpWorker, googleSignIn, type McpWorkerOptions } from './index'
+import { createMcpWorker, googleSignIn, type McpWorkerOptions, SignInExpired } from './index'
 import { toolFactory } from './registry/tool-registry'
 
 vi.mock('@cloudflare/workers-oauth-provider', () => ({
 	default: vi.fn(),
+	getOAuthApi: vi.fn(),
 	OAuthError: class extends Error {
 		constructor(readonly code: string) {
 			super(code)
@@ -172,16 +173,76 @@ describe('the ceilings on the request path', () => {
 describe('the provider config', () => {
 	// A grant from before the envelope would otherwise refresh cleanly into another access token
 	// the MCP route refuses, and the client would loop on refresh instead of signing in again.
-	it('refuses to refresh a grant whose props predate the envelope', () => {
+	it('refuses to refresh a grant whose props predate the envelope', async () => {
 		createMcpWorker(workerOptions())
-		const exchange = providerConfig().tokenExchangeCallback as (o: { props: unknown }) => void
+		const exchange = providerConfig().tokenExchangeCallback as (o: {
+			props: unknown
+		}) => Promise<unknown>
 
-		expect(() =>
+		await expect(
 			exchange({ props: { name: 'Ada', email: 'ada@example.com', accessToken: 't' } }),
-		).toThrow('invalid_grant')
-		expect(() =>
-			exchange({ props: { user: { id: 'user-1', label: 'Ada' }, upstream: {} } }),
-		).not.toThrow()
+		).rejects.toThrow('invalid_grant')
+	})
+
+	it('passes accessTokenTTL through only when it is set', () => {
+		createMcpWorker(workerOptions())
+		expect('accessTokenTTL' in providerConfig()).toBe(false)
+
+		providerMock.mockClear()
+		createMcpWorker(workerOptions({ accessTokenTTL: 900 }))
+		expect(providerConfig().accessTokenTTL).toBe(900)
+	})
+
+	// The provider hands the callback the grant and nothing of the request, so the env an adapter's
+	// refresh reads has to come from the factory's fetch. These pin that a request records it and
+	// that a revoke reaches the provider's own helpers with it.
+	describe('the env a refresh sees', () => {
+		const grantOptions = {
+			grantType: 'refresh_token',
+			clientId: 'client-1',
+			userId: 'user-1',
+			grantId: 'grant-1',
+			scope: [],
+			requestedScope: [],
+			props: { user: { id: 'user-1', label: 'Ada' }, upstream: { session: 'old' } },
+		}
+
+		const workerWithRefresh = (refresh: (input: unknown) => unknown) => {
+			providerMock.prototype.fetch = vi.fn(async () => new Response(null))
+			const worker = createMcpWorker(
+				workerOptions({ signIn: { ...googleSignIn(), refresh } as never }),
+			)
+			const exchange = providerConfig().tokenExchangeCallback as (o: unknown) => Promise<unknown>
+			return { worker, exchange }
+		}
+
+		it('is the env of the request the provider was handed', async () => {
+			const refresh = vi.fn(() => ({ upstream: { session: 'new' } }))
+			const { worker, exchange } = workerWithRefresh(refresh)
+
+			await worker.fetch(new Request('http://localhost/token'), env, {} as ExecutionContext)
+			const result = await exchange(grantOptions)
+
+			expect(refresh).toHaveBeenCalledWith(expect.objectContaining({ env }))
+			expect(result).toEqual({
+				newProps: { user: { id: 'user-1', label: 'Ada' }, upstream: { session: 'new' } },
+			})
+		})
+
+		it('revokes an ended grant through the provider helpers', async () => {
+			const revokeGrant = vi.fn(async () => {})
+			vi.mocked(getOAuthApi).mockReturnValue({ revokeGrant } as never)
+			vi.spyOn(console, 'warn').mockImplementation(() => {})
+			const { worker, exchange } = workerWithRefresh(() => {
+				throw new SignInExpired()
+			})
+
+			await worker.fetch(new Request('http://localhost/token'), env, {} as ExecutionContext)
+			await expect(exchange(grantOptions)).rejects.toThrow('invalid_grant')
+
+			expect(getOAuthApi).toHaveBeenCalledWith(providerConfig(), env)
+			expect(revokeGrant).toHaveBeenCalledWith('grant-1', 'user-1')
+		})
 	})
 
 	it('defaults the TTLs and the route the way the docs say', () => {

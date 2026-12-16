@@ -98,6 +98,15 @@ export const coverageThresholds = {
 		functions: 100,
 		lines: 100,
 	},
+	// Which refusal each refresh failure becomes decides whether a user keeps their connection
+	// (temporarily_unavailable) or is sent back through sign-in with the grant revoked
+	// (invalid_grant), so every arm is a decision a client acts on.
+	'src/oauth/token-exchange.ts': {
+		statements: 100,
+		branches: 100,
+		functions: 100,
+		lines: 100,
+	},
 	// The seal: each refusal here is a way a record an attacker shaped could otherwise reach a step.
 	'src/oauth/flow-cookie.ts': {
 		statements: 100,

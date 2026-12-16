@@ -1,0 +1,221 @@
+/**
+ * The token exchange runs on the provider's `/token` route, where a refusal has to be an
+ * `OAuthError` to reach the client as anything but a bare 500. These pin which refusal each
+ * failure becomes, and that a refresh's output lands on the grant inside the envelope.
+ */
+
+import { OAuthError, type TokenExchangeCallbackOptions } from '@cloudflare/workers-oauth-provider'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+// The library imports `cloudflare:workers`, which Node cannot load, so its error class is stood in
+// for with the two fields these tests read; the real one carries the same `code` and `statusCode`.
+vi.mock('@cloudflare/workers-oauth-provider', () => ({
+	OAuthError: class extends Error {
+		readonly statusCode: number
+		constructor(
+			readonly code: string,
+			options: { description: string; statusCode?: number },
+		) {
+			super(options.description)
+			this.statusCode = options.statusCode ?? 400
+		}
+	},
+}))
+import { type SignInAdapter, SignInExpired, type SignInRefreshInput } from './sign-in-handler'
+import { createTokenExchange } from './token-exchange'
+
+interface Env {
+	API_URL: string
+}
+type Upstream = { refreshToken: string; accessToken?: string }
+
+const env: Env = { API_URL: 'https://api.example.com' }
+const user = { id: 'user-1', label: 'Ada' }
+
+const options = (over: Partial<TokenExchangeCallbackOptions> = {}): TokenExchangeCallbackOptions =>
+	({
+		grantType: 'refresh_token',
+		clientId: 'client-1',
+		userId: 'user-1',
+		grantId: 'grant-1',
+		scope: ['mcp'],
+		requestedScope: ['mcp'],
+		props: { user, upstream: { refreshToken: 'r1' } },
+		...over,
+	}) as TokenExchangeCallbackOptions
+
+const adapter = (
+	refresh?: SignInAdapter<Env, Upstream>['refresh'],
+): SignInAdapter<Env, Upstream> => ({
+	begin: () => ({ redirect: 'https://upstream.example.com' }),
+	steps: [],
+	...(refresh ? { refresh } : {}),
+})
+
+let revokeGrant: ReturnType<
+	typeof vi.fn<(env: Env, grantId: string, userId: string) => Promise<void>>
+>
+
+// A getter rather than a value, so a test can record no env at all: passing undefined to a
+// defaulted parameter would just select the default.
+const exchangeFor = (
+	a: SignInAdapter<Env, Upstream>,
+	recordedEnv: () => Env | undefined = () => env,
+) => createTokenExchange(a, { env: recordedEnv, revokeGrant })
+
+/** The OAuthError a rejected exchange carries, for asserting on its code. */
+const refusal = async (promise: Promise<unknown>): Promise<OAuthError> => {
+	const error = await promise.then(
+		() => undefined,
+		(e: unknown) => e,
+	)
+	expect(error).toBeInstanceOf(OAuthError)
+	return error as OAuthError
+}
+
+beforeEach(() => {
+	revokeGrant = vi.fn(async () => {})
+})
+
+describe('a grant from before the envelope', () => {
+	it('is refused as invalid_grant before the adapter runs', async () => {
+		const refresh = vi.fn()
+
+		const error = await refusal(
+			exchangeFor(adapter(refresh))(
+				options({ props: { name: 'Ada', email: 'ada@example.com', accessToken: 't' } }),
+			),
+		)
+
+		expect(error.code).toBe('invalid_grant')
+		expect(refresh).not.toHaveBeenCalled()
+	})
+})
+
+describe('an adapter without refresh', () => {
+	it('leaves the props as sign-in wrote them', async () => {
+		await expect(exchangeFor(adapter())(options())).resolves.toBeUndefined()
+	})
+})
+
+describe('an adapter with refresh', () => {
+	it('hands it the env, the upstream props and the grant', async () => {
+		const refresh = vi.fn((_input: SignInRefreshInput<Env, Upstream>) => undefined)
+
+		await exchangeFor(adapter(refresh))(options())
+
+		expect(refresh).toHaveBeenCalledWith({
+			env,
+			upstream: { refreshToken: 'r1' },
+			grant: {
+				type: 'refresh_token',
+				grantId: 'grant-1',
+				userId: 'user-1',
+				clientId: 'client-1',
+				scope: ['mcp'],
+			},
+		})
+	})
+
+	it('runs at the first token as well, so the first access token can be split too', async () => {
+		const refresh = vi.fn(({ upstream }: SignInRefreshInput<Env, Upstream>) => ({
+			accessTokenUpstream: { refreshToken: '', accessToken: upstream.refreshToken },
+		}))
+
+		const result = await exchangeFor(adapter(refresh))(
+			options({ grantType: 'authorization_code' as never }),
+		)
+
+		expect(refresh.mock.calls[0][0].grant.type).toBe('authorization_code')
+		expect(result).toEqual({
+			accessTokenProps: { user, upstream: { refreshToken: '', accessToken: 'r1' } },
+		})
+	})
+
+	it('wraps its output in the envelope, keeping the signed-in user', async () => {
+		const result = await exchangeFor(
+			adapter(() => ({
+				upstream: { refreshToken: 'r2' },
+				accessTokenUpstream: { refreshToken: '', accessToken: 'a2' },
+			})),
+		)(options())
+
+		expect(result).toEqual({
+			newProps: { user, upstream: { refreshToken: 'r2' } },
+			accessTokenProps: { user, upstream: { refreshToken: '', accessToken: 'a2' } },
+		})
+	})
+
+	it('is not run for a grant type it was not written for', async () => {
+		const refresh = vi.fn()
+
+		await exchangeFor(adapter(refresh))(
+			options({ grantType: 'urn:ietf:params:oauth:grant-type:token-exchange' as never }),
+		)
+
+		expect(refresh).not.toHaveBeenCalled()
+	})
+
+	it('is refused rather than run without an env', async () => {
+		vi.spyOn(console, 'error').mockImplementation(() => {})
+		const refresh = vi.fn()
+
+		const error = await refusal(exchangeFor(adapter(refresh), () => undefined)(options()))
+
+		expect(error.code).toBe('server_error')
+		expect(refresh).not.toHaveBeenCalled()
+	})
+})
+
+describe('a refresh that fails', () => {
+	it('revokes the grant and answers invalid_grant when the upstream session has ended', async () => {
+		vi.spyOn(console, 'warn').mockImplementation(() => {})
+
+		const error = await refusal(
+			exchangeFor(
+				adapter(() => {
+					throw new SignInExpired()
+				}),
+			)(options()),
+		)
+
+		expect(error.code).toBe('invalid_grant')
+		expect(revokeGrant).toHaveBeenCalledWith(env, 'grant-1', 'user-1')
+	})
+
+	it('still answers invalid_grant when the revoke itself fails', async () => {
+		vi.spyOn(console, 'warn').mockImplementation(() => {})
+		const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
+		revokeGrant.mockRejectedValue(new Error('KV is down'))
+
+		const error = await refusal(
+			exchangeFor(
+				adapter(() => {
+					throw new SignInExpired()
+				}),
+			)(options()),
+		)
+
+		expect(error.code).toBe('invalid_grant')
+		expect(logged).toHaveBeenCalledWith('Revoking an ended grant failed:', 'KV is down')
+	})
+
+	// A passing upstream outage must not cost the user their connection, so anything other than
+	// SignInExpired refuses this token without revoking the grant.
+	it('answers temporarily_unavailable and keeps the grant on any other throw', async () => {
+		const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
+
+		const error = await refusal(
+			exchangeFor(
+				adapter(async () => {
+					throw new Error('upstream 502')
+				}),
+			)(options()),
+		)
+
+		expect(error.code).toBe('temporarily_unavailable')
+		expect(error.statusCode).toBe(503)
+		expect(revokeGrant).not.toHaveBeenCalled()
+		expect(logged).toHaveBeenCalledWith('Sign-in refresh failed:', 'upstream 502')
+	})
+})

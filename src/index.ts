@@ -1,13 +1,16 @@
-import OAuthProvider, { OAuthError } from '@cloudflare/workers-oauth-provider'
+import OAuthProvider, {
+	getOAuthApi,
+	type OAuthProviderOptions,
+} from '@cloudflare/workers-oauth-provider'
 import { McpServer, type ServerOptions } from '@modelcontextprotocol/server'
 import { createMcpHandler } from 'agents/mcp/server'
-import { isRecord } from './oauth/narrow'
 import {
 	createSignInHandler,
 	type GrantProps,
 	type SignInAdapter,
 	type SignInSecrets,
 } from './oauth/sign-in-handler'
+import { createTokenExchange, isGrantProps } from './oauth/token-exchange'
 import type { ToolDefinition } from './registry/types'
 import { announceWithheldTools, registerAllTools } from './registry/tool-registry'
 import { resolveCeilings, type ResolvedCeilings } from './registry/tool-ceilings'
@@ -24,12 +27,16 @@ export type {
 	GrantProps,
 	SignInAdapter,
 	SignInContext,
+	SignInGrant,
 	SignInIdentity,
+	SignInRefreshInput,
+	SignInRefreshResult,
 	SignInRefusal,
 	SignInSecrets,
 	SignInStep,
 	SignInStepInput,
 } from './oauth/sign-in-handler'
+export { SignInExpired } from './oauth/sign-in-handler'
 
 export interface McpWorkerOptions<TEnv extends SignInSecrets, C, P> {
 	/** Passed to `new McpServer(...)` — rebuilt per request, never hoisted, by construction. */
@@ -65,6 +72,13 @@ export interface McpWorkerOptions<TEnv extends SignInSecrets, C, P> {
 	 * zendesk-mcp-cloudflare does, next to the year-long figure in its own index.ts.
 	 */
 	refreshTokenTTL?: number
+	/**
+	 * How long an MCP access token lives, in seconds. The provider library's default unless set.
+	 * When the adapter's `refresh` mints upstream access tokens, match this to the upstream's
+	 * lifetime, so a client refreshes (and the adapter re-mints) before the upstream token a tool
+	 * holds has expired.
+	 */
+	accessTokenTTL?: number
 	/**
 	 * Which path the MCP endpoint answers on. Default '/mcp'. Whatever is passed reaches two
 	 * places that must agree — the `apiHandlers` key on the OAuth provider and
@@ -121,17 +135,6 @@ export interface McpWorkerOptions<TEnv extends SignInSecrets, C, P> {
 	 */
 	clientRegistrationTTL?: number
 }
-
-/**
- * The envelope's shape, which is all this can check: `upstream` is the adapter's and opaque here.
- * A reshape of the envelope itself would want a version field rather than a second shape test.
- */
-const isGrantProps = (props: unknown): boolean =>
-	isRecord(props) &&
-	isRecord(props.user) &&
-	typeof props.user.id === 'string' &&
-	typeof props.user.label === 'string' &&
-	'upstream' in props
 
 /**
  * Builds the whole Worker: the OAuth provider around a streamable-HTTP MCP endpoint, with
@@ -240,24 +243,42 @@ export const createMcpWorker = <TEnv extends SignInSecrets, C, P>(
 		},
 	})
 
-	return new OAuthProvider({
+	/**
+	 * The env of the requests this isolate answers, for the token exchange. The provider calls
+	 * `tokenExchangeCallback` with the grant and nothing of the request, so an adapter's `refresh`
+	 * could not otherwise reach its config. Read from a closure rather than threaded through,
+	 * because the provider is built once and its options are fixed.
+	 *
+	 * Sound because an isolate runs one version of one Worker, so every request it answers carries
+	 * the same bindings: a concurrent request overwriting this writes an equivalent env. It is the
+	 * same per-isolate lifetime the announcement flag above relies on.
+	 */
+	let isolateEnv: TEnv | undefined
+
+	const providerOptions: OAuthProviderOptions<TEnv> = {
 		apiHandlers: Object.fromEntries(routes.map((r) => [r, makeMcpHandler(r)])),
 		authorizeEndpoint: '/authorize',
 		clientRegistrationEndpoint: '/register',
 		defaultHandler: createSignInHandler(options.signIn, { approvalDialog: options.approvalDialog }),
 		clientRegistrationTTL: options.clientRegistrationTTL ?? 34_560_000,
 		refreshTokenTTL: options.refreshTokenTTL ?? 7_776_000,
+		...(options.accessTokenTTL !== undefined ? { accessTokenTTL: options.accessTokenTTL } : {}),
 		tokenEndpoint: '/token',
-		// A grant minted before the props envelope still refreshes cleanly on its own, and its new
-		// access token answers 401 on the MCP route all the same, so a client would refresh and retry
-		// in a loop and never sign in again. Refusing the refresh as invalid_grant is what sends it
-		// back through /authorize.
-		tokenExchangeCallback: ({ props }) => {
-			if (!isGrantProps(props)) {
-				throw new OAuthError('invalid_grant', {
-					description: 'This grant predates the current sign-in; sign in again',
-				})
-			}
-		},
-	})
+		tokenExchangeCallback: createTokenExchange(options.signIn, {
+			env: () => isolateEnv,
+			revokeGrant: (env, grantId, userId) =>
+				getOAuthApi(providerOptions, env).revokeGrant(grantId, userId),
+		}),
+	}
+	const provider = new OAuthProvider(providerOptions)
+
+	// Still the provider instance, not a wrapper around it, so a consumer keeps everything else on
+	// it (`purgeExpiredData` from a scheduled handler, for one). Only `fetch` gains a line: it
+	// records the env before the provider answers, the token endpoint included.
+	provider.fetch = (request, env, ctx) => {
+		isolateEnv = env
+		return OAuthProvider.prototype.fetch.call(provider, request, env, ctx)
+	}
+
+	return provider
 }
