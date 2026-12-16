@@ -153,7 +153,8 @@ const text = (message: string, status: number) =>
 	new Response(message, { status, headers: { 'Content-Type': 'text/plain; charset=UTF-8' } })
 
 /**
- * Builds the response for a page descriptor around headers that already carry its cookies.
+ * Builds the response for a page descriptor, carrying the resealed flow cookie and any cookies
+ * already on `headers`.
  *
  * The shell builds every response itself, and both details below are traps an adapter returning
  * its own `Response` would walk into. A `Headers` with `append` rather than an object literal,
@@ -161,7 +162,8 @@ const text = (message: string, status: number) =>
  * on POST /authorize that would silently drop the approval cookie. And never `Response.redirect`,
  * whose headers are immutable, so appending a cookie to one throws and the user gets a bare 500.
  */
-const pageResponse = (page: SignInPage, headers: Headers): Response => {
+const pageResponse = (page: SignInPage, sealed: string, headers = new Headers()): Response => {
+	headers.append('Set-Cookie', flowCookie(sealed, FLOW_MAX_AGE_SECONDS))
 	if ('redirect' in page) {
 		headers.set('location', page.redirect)
 		return new Response(null, { headers, status: 302 })
@@ -269,9 +271,7 @@ export const createSignInHandler = <TEnv extends SignInSecrets, P>(
 			return text('Invalid request', 400)
 		}
 
-		const headers = new Headers(approvalHeaders)
-		headers.append('Set-Cookie', flowCookie(sealed, FLOW_MAX_AGE_SECONDS))
-		return pageResponse(begun, headers)
+		return pageResponse(begun, sealed, new Headers(approvalHeaders))
 	}
 
 	/**
@@ -459,27 +459,29 @@ export const createSignInHandler = <TEnv extends SignInSecrets, P>(
 			// A step that throws — an upstream timing out, a bug — answers a fixed message rather
 			// than Hono's bare 500, and the reason goes to the log at error: reaching a step costs a
 			// valid flow cookie, so these are not a stream anyone can produce at will.
-			let result: SignInStepResult<P>
-			let sealed: string | undefined
-			try {
-				result = await step.run(adapterContext(c), { data: record.data, params, state })
-				if (!('finish' in result) && !('refuse' in result)) {
-					sealed = await sealFlow(
-						{ ...record, data: result.data ?? record.data },
-						c.env.COOKIE_ENCRYPTION_KEY,
-					)
-				}
-			} catch (error) {
+			const failed = (error: unknown) => {
 				console.error(`Sign-in step ${step.method} ${step.path} failed:`, reasonFor(error))
 				return text('Sign-in failed', 502)
 			}
-
+			let result: SignInStepResult<P>
+			try {
+				result = await step.run(adapterContext(c), { data: record.data, params, state })
+			} catch (error) {
+				return failed(error)
+			}
 			if ('finish' in result) return finish(c, record, result.finish)
 			if ('refuse' in result) return text(result.refuse.message, result.refuse.status)
 
-			const headers = new Headers()
-			headers.append('Set-Cookie', flowCookie(sealed!, FLOW_MAX_AGE_SECONDS))
-			return pageResponse(result, headers)
+			let sealed: string
+			try {
+				sealed = await sealFlow(
+					{ ...record, data: result.data ?? record.data },
+					c.env.COOKIE_ENCRYPTION_KEY,
+				)
+			} catch (error) {
+				return failed(error)
+			}
+			return pageResponse(result, sealed)
 		})
 	}
 
