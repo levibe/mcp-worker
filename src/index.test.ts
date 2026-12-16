@@ -8,7 +8,9 @@
 
 import { beforeEach, describe, expect, expectTypeOf, it, vi } from 'vitest'
 import OAuthProvider, { getOAuthApi } from '@cloudflare/workers-oauth-provider'
+import { type CallToolResult, InMemoryTransport, McpServer } from '@modelcontextprotocol/server'
 import { createMcpHandler } from 'agents/mcp/server'
+import { z } from 'zod'
 import {
 	createMcpWorker,
 	googleSignIn,
@@ -28,6 +30,17 @@ vi.mock('@cloudflare/workers-oauth-provider', () => ({
 	},
 }))
 vi.mock('agents/mcp/server', () => ({ createMcpHandler: vi.fn() }))
+// A spy that still builds the real server, so a test can read what the factory handed the
+// constructor and also call a tool on the server it got.
+vi.mock('@modelcontextprotocol/server', async (importOriginal) => {
+	const actual = await importOriginal<typeof import('@modelcontextprotocol/server')>()
+	return {
+		...actual,
+		McpServer: vi.fn(function (...args: ConstructorParameters<typeof actual.McpServer>) {
+			return new actual.McpServer(...args)
+		}),
+	}
+})
 
 type StubClient = { readonly kind: 'stub' }
 
@@ -53,9 +66,9 @@ const toolCategories = {
 
 type StubProps = { name?: string; email: string; accessToken: string }
 
-const workerOptions = (
-	over: Partial<McpWorkerOptions<StubEnv, StubClient, StubProps>> = {},
-): McpWorkerOptions<StubEnv, StubClient, StubProps> => ({
+type StubOptions = McpWorkerOptions<StubEnv, StubClient, StubProps>
+
+const workerOptions = (over: Partial<StubOptions> = {}): StubOptions => ({
 	server: { name: 'Widget Server', version: '1.0.0' },
 	toolCategories,
 	signIn: googleSignIn(),
@@ -67,6 +80,7 @@ const workerOptions = (
 
 const providerMock = vi.mocked(OAuthProvider)
 const handlerMock = vi.mocked(createMcpHandler)
+const serverMock = vi.mocked(McpServer)
 
 /** The config object the factory handed the OAuth provider. */
 const providerConfig = () =>
@@ -77,8 +91,15 @@ const providerConfig = () =>
 		>
 	}
 
+/** The options the factory handed `new McpServer` for its first request. */
+const serverOptionsGiven = () => serverMock.mock.calls[0][1]
+
+/** The options the factory handed `createMcpHandler` for its first request. */
+const handlerOptionsGiven = () =>
+	(handlerMock.mock.calls[0] as unknown as [unknown, Record<string, unknown>])[1]
+
 /** Every server the per-request factory built, in order. */
-let servers: unknown[]
+let servers: McpServer[]
 
 /** What the sign-in shell writes onto every grant. */
 const grantProps = {
@@ -97,10 +118,11 @@ beforeEach(() => {
 	// first test's config forever. Cleared by hand for that reason.
 	providerMock.mockClear()
 	handlerMock.mockClear()
+	serverMock.mockClear()
 	servers = []
 	// The mock plays the one part of the real handler this file depends on: it invokes the
 	// server factory once per call, the way the real one builds a server per request.
-	handlerMock.mockImplementation(((serverFactory: () => unknown) => {
+	handlerMock.mockImplementation(((serverFactory: () => McpServer) => {
 		servers.push(serverFactory())
 		return vi.fn(async () => new Response(null))
 	}) as unknown as typeof createMcpHandler)
@@ -387,11 +409,7 @@ describe('the route and the origin allowlist', () => {
 
 		await fetchOnce('/api/mcp')
 
-		const [, handlerOptions] = handlerMock.mock.calls[0] as unknown as [
-			unknown,
-			Record<string, unknown>,
-		]
-		expect(handlerOptions.route).toBe('/api/mcp')
+		expect(handlerOptionsGiven().route).toBe('/api/mcp')
 	})
 
 	// A dedicated mcp.* subdomain makes the '/mcp' path redundant, so a deployment can mount the
@@ -409,11 +427,7 @@ describe('the route and the origin allowlist', () => {
 
 		await fetchOnce('/')
 
-		const [, handlerOptions] = handlerMock.mock.calls[0] as unknown as [
-			unknown,
-			Record<string, unknown>,
-		]
-		expect(handlerOptions.route).toBe('/')
+		expect(handlerOptionsGiven().route).toBe('/')
 	})
 
 	it('rejects an empty route array rather than silently dropping the endpoint', () => {
@@ -435,11 +449,7 @@ describe('the route and the origin allowlist', () => {
 
 		await fetchOnce()
 
-		const [, handlerOptions] = handlerMock.mock.calls[0] as unknown as [
-			unknown,
-			Record<string, unknown>,
-		]
-		expect(handlerOptions.allowedOriginHostnames).toEqual(['app.example.com'])
+		expect(handlerOptionsGiven().allowedOriginHostnames).toEqual(['app.example.com'])
 	})
 
 	// Absent rather than undefined, so the handler's own default decides — an explicit
@@ -450,10 +460,132 @@ describe('the route and the origin allowlist', () => {
 
 		await fetchOnce()
 
-		const [, handlerOptions] = handlerMock.mock.calls[0] as unknown as [
-			unknown,
-			Record<string, unknown>,
-		]
-		expect('allowedOriginHostnames' in handlerOptions).toBe(false)
+		expect('allowedOriginHostnames' in handlerOptionsGiven()).toBe(false)
+	})
+})
+
+describe('the server and handler options', () => {
+	it('hands the server its own options alongside the info, with the default limit and cacheHints', async () => {
+		createMcpWorker(workerOptions({ serverOptions: { instructions: 'Use the widget tools.' } }))
+
+		await fetchOnce()
+
+		expect(serverMock.mock.calls[0][0]).toEqual({ name: 'Widget Server', version: '1.0.0' })
+		expect(serverOptionsGiven()).toEqual({
+			instructions: 'Use the widget tools.',
+			maxToolInputElements: 10_000,
+			cacheHints: { 'tools/list': { ttlMs: 300_000, cacheScope: 'private' } },
+		})
+	})
+
+	it("keeps a deployment's own limit and cacheHints", async () => {
+		const cacheHints = { 'tools/list': { ttlMs: 60_000, cacheScope: 'private' as const } }
+		createMcpWorker(workerOptions({ serverOptions: { maxToolInputElements: 50 }, cacheHints }))
+
+		await fetchOnce()
+
+		expect(serverOptionsGiven()).toMatchObject({ maxToolInputElements: 50, cacheHints })
+	})
+
+	// Spread alone would let an explicit undefined erase the default; Infinity is the off switch.
+	it('keeps the default when the limit is given as undefined', async () => {
+		createMcpWorker(workerOptions({ serverOptions: { maxToolInputElements: undefined } }))
+
+		await fetchOnce()
+
+		expect(serverOptionsGiven()).toMatchObject({ maxToolInputElements: 10_000 })
+	})
+
+	it.each([0, -1, Number.NaN])('refuses a limit of %s when the worker is built', (limit) => {
+		expect(() =>
+			createMcpWorker(workerOptions({ serverOptions: { maxToolInputElements: limit } })),
+		).toThrow(RangeError)
+	})
+
+	it.each([0, -1, Number.NaN, Infinity])(
+		'refuses a body size of %s when the worker is built',
+		(size) => {
+			expect(() =>
+				createMcpWorker(workerOptions({ handlerOptions: { maxRequestBodySize: size } })),
+			).toThrow(RangeError)
+		},
+	)
+
+	// The keys it owns are cast in past the Omit, the way a caller could.
+	it('hands the handler its options, keeping the route, allowlist and auth context its own', async () => {
+		const onerror = vi.fn()
+		createMcpWorker(
+			workerOptions({
+				route: '/tools',
+				handlerOptions: {
+					maxRequestBodySize: 65_536,
+					onerror,
+					route: '/elsewhere',
+					allowedOriginHostnames: '*',
+					authContext: { props: { user: 'someone else' } },
+				} as StubOptions['handlerOptions'],
+			}),
+		)
+
+		await fetchOnce('/tools')
+
+		expect(handlerOptionsGiven()).toEqual({ maxRequestBodySize: 65_536, onerror, route: '/tools' })
+	})
+
+	it('refuses the options it owns through types', () => {
+		expectTypeOf<NonNullable<StubOptions['serverOptions']>>().not.toHaveProperty('cacheHints')
+		expectTypeOf<NonNullable<StubOptions['handlerOptions']>>().not.toHaveProperty('route')
+		expectTypeOf<NonNullable<StubOptions['handlerOptions']>>().not.toHaveProperty('authContext')
+	})
+
+	describe('a tool input over the limit', () => {
+		const tagWidgets = vi.fn(async () => ({}))
+		const categories = {
+			widgets: [
+				createTool('tag_widgets', 'read', 'Tag widgets', { ids: z.array(z.string()) }, tagWidgets),
+			],
+		}
+
+		/** Calls the tool with `count` ids, in process, on the server the factory built for one request. */
+		const callTool = async (count: number, serverOptions?: StubOptions['serverOptions']) => {
+			createMcpWorker(workerOptions({ toolCategories: categories, serverOptions }))
+			await fetchOnce()
+			const [client, transport] = InMemoryTransport.createLinkedPair()
+			const response = new Promise<unknown>((resolve) => {
+				client.onmessage = resolve
+			})
+			await servers[0].connect(transport)
+			await client.send({
+				jsonrpc: '2.0',
+				id: 1,
+				method: 'tools/call',
+				params: { name: 'tag_widgets', arguments: { ids: Array(count).fill('w') } },
+			})
+			return (await response) as { result: CallToolResult }
+		}
+
+		beforeEach(() => tagWidgets.mockClear())
+
+		// `ids` itself is one member, so 10,000 ids is 10,001 elements.
+		it.each([
+			{ limit: undefined, ids: 10_000, message: 'more than the maximum of 10000 elements' },
+			{ limit: 3, ids: 3, message: 'more than the maximum of 3 elements' },
+		])(
+			'is refused before the tool runs, with a limit of $limit',
+			async ({ limit, ids, message }) => {
+				const { result } = await callTool(ids, { maxToolInputElements: limit })
+
+				expect(result.isError).toBe(true)
+				expect(result.content[0]).toMatchObject({ text: expect.stringContaining(message) })
+				expect(tagWidgets).not.toHaveBeenCalled()
+			},
+		)
+
+		it('runs the tool at the limit', async () => {
+			const { result } = await callTool(9_999)
+
+			expect(result.isError).toBeUndefined()
+			expect(tagWidgets).toHaveBeenCalledOnce()
+		})
 	})
 })

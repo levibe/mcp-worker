@@ -3,8 +3,8 @@ import OAuthProvider, {
 	OAuthError,
 	type OAuthProviderOptions,
 } from '@cloudflare/workers-oauth-provider'
-import { McpServer, type ServerOptions } from '@modelcontextprotocol/server'
-import { createMcpHandler } from 'agents/mcp/server'
+import { McpServer, type McpServerOptions } from '@modelcontextprotocol/server'
+import { createMcpHandler, type CreateMcpHandlerOptions } from 'agents/mcp/server'
 import {
 	createSignInHandler,
 	type GrantProps,
@@ -120,7 +120,7 @@ export interface McpWorkerOptions<TEnv extends SignInSecrets, C, P extends A, A 
 	 * tool we have removed" before raising it. `private` because the only benefit available
 	 * is a client not re-fetching its own list.
 	 */
-	cacheHints?: ServerOptions['cacheHints']
+	cacheHints?: McpServerOptions['cacheHints']
 	/**
 	 * Four hundred days, and it exists only to stay out of the way of the grant. A grant is
 	 * swept once the client it was issued against is gone, and this TTL is stamped at
@@ -138,6 +138,33 @@ export interface McpWorkerOptions<TEnv extends SignInSecrets, C, P extends A, A 
 	 * than assuming if a client ever starts being long-lived.
 	 */
 	clientRegistrationTTL?: number
+	/**
+	 * Passed to `new McpServer(...)` alongside the server info, e.g. `instructions` or `logger`.
+	 * `cacheHints` has its own option above.
+	 *
+	 * `maxToolInputElements` defaults to 10,000 where the SDK leaves it unlimited
+	 * (GHSA-46jr-4wx8-v453). Validation allocates for every array element and object member it
+	 * refuses, about 600 bytes each when measured, so with no limit one request well inside the 4 MiB
+	 * body limit can spend a Worker's 128 MB. 10,000 holds that to a few megabytes and is far above
+	 * any argument list a model writes for a tool. Raise it for a tool that takes bulk input;
+	 * `Infinity` turns it off.
+	 */
+	serverOptions?: Omit<McpServerOptions, 'cacheHints'>
+	/**
+	 * Passed to `createMcpHandler`, e.g. `maxRequestBodySize` or `onerror`. The route and the origin
+	 * allowlist have their own options above (the allowlist's type there refuses a wildcard), and the
+	 * auth context is always the grant's props. One overlap remains: while `allowedOriginHostnames`
+	 * is unset, a `corsOptions.origin` here also joins the default origin allowlist.
+	 *
+	 * `maxRequestBodySize` bounds what a request can make the Worker read only with
+	 * `legacy: 'reject'`. On the default, `agents` first reads and parses every POST body up to the
+	 * SDK's 4 MiB default to tell whether it is a 2025-era request, and serves those through a
+	 * compatibility lane of its own with the same 4 MiB default; this limit then refuses an
+	 * oversized 2026-07-28 request only after it was read. `legacy: 'reject'` skips that read and
+	 * closes the lane, refusing 2025-era clients. `maxToolInputElements` sits on the server, so it
+	 * covers both.
+	 */
+	handlerOptions?: Omit<CreateMcpHandlerOptions, 'allowedOriginHostnames' | 'authContext' | 'route'>
 }
 
 /**
@@ -175,8 +202,40 @@ export const createMcpWorker = <TEnv extends SignInSecrets, C, P extends A, A = 
 	if (routes.length === 0) {
 		throw new TypeError('route must include at least one path')
 	}
-	const cacheHints = options.cacheHints ?? {
-		'tools/list': { ttlMs: 300_000, cacheScope: 'private' },
+	// The SDK checks this too, but inside the per-request server, where a bad value would answer
+	// every request with a 500 rather than fail the deploy.
+	const maxToolInputElements = options.serverOptions?.maxToolInputElements ?? 10_000
+	if (!(maxToolInputElements >= 1)) {
+		throw new RangeError('maxToolInputElements must be at least 1, or Infinity')
+	}
+	// The Omit on handlerOptions is only a type, so a cast could still hand the handler a wildcard
+	// allowlist or an auth context other than the grant's. Dropped here so neither can arrive, and
+	// the allowlist set only when given, so unset keeps `agents`' default. The route is per handler.
+	const {
+		allowedOriginHostnames: _allowedOriginHostnames,
+		authContext: _authContext,
+		...passedHandlerOptions
+	} = (options.handlerOptions ?? {}) as CreateMcpHandlerOptions
+	const handlerOptions: CreateMcpHandlerOptions = {
+		...passedHandlerOptions,
+		...(options.allowedOriginHostnames !== undefined
+			? { allowedOriginHostnames: options.allowedOriginHostnames }
+			: {}),
+	}
+	// Checked here for the same reason as the limit above: the handler is built per request too.
+	const { maxRequestBodySize } = handlerOptions
+	if (
+		maxRequestBodySize !== undefined &&
+		!(Number.isFinite(maxRequestBodySize) && maxRequestBodySize > 0)
+	) {
+		throw new RangeError('maxRequestBodySize must be a positive, finite number of bytes')
+	}
+	const serverOptions: McpServerOptions = {
+		...options.serverOptions,
+		maxToolInputElements,
+		cacheHints: options.cacheHints ?? {
+			'tools/list': { ttlMs: 300_000, cacheScope: 'private' },
+		},
 	}
 
 	const createServer = (
@@ -184,7 +243,7 @@ export const createMcpWorker = <TEnv extends SignInSecrets, C, P extends A, A = 
 		props: GrantProps<A>,
 		ceilings: ResolvedCeilings['ceilings'],
 	) => {
-		const server = new McpServer(options.server, { cacheHints })
+		const server = new McpServer(options.server, serverOptions)
 
 		registerAllTools(server, options.createClient(env, props), options.toolCategories, ceilings)
 
@@ -237,10 +296,8 @@ export const createMcpWorker = <TEnv extends SignInSecrets, C, P extends A, A = 
 			const props = ctx.props as GrantProps<A>
 
 			return createMcpHandler(() => createServer(env, props, resolved.ceilings), {
+				...handlerOptions,
 				route: handlerRoute,
-				...(options.allowedOriginHostnames !== undefined
-					? { allowedOriginHostnames: options.allowedOriginHostnames }
-					: {}),
 			})(request, env, ctx)
 		},
 	})

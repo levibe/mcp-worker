@@ -68,7 +68,7 @@
 		"@cloudflare/workers-oauth-provider": "^0.8.3",
 		"@cloudflare/workers-types": "^4.20250101.0",
 		"@eslint/js": "^9.31.0",
-		"@modelcontextprotocol/server": "2.0.0",
+		"@modelcontextprotocol/server": "2.5.0",
 		"@vitest/coverage-v8": "^4.1.10",
 		"agents": "^0.20.1",
 		"eslint": "^9.31.0",
@@ -84,7 +84,7 @@
 	},
 	"peerDependencies": {
 		"@cloudflare/workers-oauth-provider": "^0.8.3",
-		"@modelcontextprotocol/server": "^2.0.0",
+		"@modelcontextprotocol/server": "^2.3.0",
 		"agents": "^0.20.1",
 		"hono": "^4.8.0",
 		"zod": "^4.0.0"

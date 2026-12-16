@@ -8,7 +8,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ### Added
 
+- `serverOptions` and `handlerOptions` on `createMcpWorker`, passed to `McpServer` and `createMcpHandler`. See the README's "Server and handler options" section.
 - Registered tools carry MCP annotations: `readOnlyHint` from the tool's level, `destructiveHint: true` on a `delete`, and any other hints from an optional `annotations` on the definition. See the README's "Tool annotations" section.
+
+### Changed
+
+- **Breaking:** requires `@modelcontextprotocol/server` 2.3.0 or later. `agents` 0.20 still pins 2.0.0, so allow your version in `peerDependencyRules`; see the README.
+- **Breaking:** a tool call whose arguments hold more than 10,000 array elements and object members answers `isError` without running the tool. Set `serverOptions.maxToolInputElements` to raise the limit, or `Infinity` to turn it off.
 
 ## [0.5.0] - 2026-12-15
 

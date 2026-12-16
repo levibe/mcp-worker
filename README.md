@@ -238,9 +238,33 @@ Handlers return the client's result and pass a worded confirmation as the final 
 }
 ```
 
+## Server and handler options
+
+`serverOptions` goes to `new McpServer` and `handlerOptions` to `createMcpHandler`:
+
+```ts
+export default createMcpWorker({
+	// …
+	serverOptions: { instructions: 'Search before you create.', maxToolInputElements: 2_000 },
+	handlerOptions: { onerror: (error) => console.error('mcp handler', error) },
+})
+```
+
+`maxToolInputElements` defaults to 10,000, where the SDK leaves it unlimited (GHSA-46jr-4wx8-v453): a tool call whose arguments hold more array elements and object members, counting keys at every level including the top, answers `isError` without the tool running. `maxRequestBodySize` limits what a request can make the Worker read only together with `legacy: 'reject'`, which refuses 2025-era clients. Without it, `agents` reads every request up to 4 MiB to decide whether it is a 2025-era request before the limit applies. The doc comments on both options give the reasoning.
+
 ## Peer dependencies and the two-zod hazard
 
 Everything whose types or instances cross the package boundary is a peer, never a dependency: zod, `@modelcontextprotocol/server`, and optionally `agents`, `hono`, and `@cloudflare/workers-oauth-provider`. zod is the load-bearing one. `ZodRawShape` crosses in `ToolDefinition.schema`, and two zod instances break `instanceof` and inference in ways that surface far from the cause. After installing, `pnpm why zod` should find exactly one version.
+
+`@modelcontextprotocol/server` must be 2.3.0 or later, the first release with `maxToolInputElements` (see "Server and handler options"). `agents` pins its own server peer to one exact version, 2.0.0 throughout 0.20.x, so pnpm reports an unmet peer for any other. Allow the version you install in `pnpm-workspace.yaml`:
+
+```yaml
+peerDependencyRules:
+  allowedVersions:
+    'agents>@modelcontextprotocol/server': '2.5.0'
+```
+
+npm refuses the same conflict with `ERESOLVE`; the equivalent there is an `overrides` entry in `package.json`, `"agents": { "@modelcontextprotocol/server": "$@modelcontextprotocol/server" }`.
 
 The same hazard is why `pnpm link` must not be used to verify this package against a consumer: a linked package resolves imports through its own `node_modules`, which holds its devDependency copy of zod, so a linked run executes the exact two-instance topology the peer strategy exists to prevent. Verify with `pnpm pack` and a tarball install instead. Linking stays useful only for type-checking during the inner loop.
 
