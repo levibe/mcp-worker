@@ -387,7 +387,8 @@ export const createGoogleHandler = (options: GoogleHandlerOptions) => {
 			},
 		})
 		if (!userResponse.ok) {
-			console.warn(`Google userinfo answered ${userResponse.status}:`, await userResponse.text())
+			// The status only: the body is upstream text about this sign-in, and the log outlives it.
+			console.warn(`Google userinfo answered ${userResponse.status}`)
 			return c.text('Failed to fetch user info', 500)
 		}
 

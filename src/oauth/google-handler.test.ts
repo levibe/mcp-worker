@@ -250,12 +250,14 @@ describe('GET /callback', () => {
 		// status reports the dependency instead of blaming the request.
 		it('answers 500 when the token exchange fails', async () => {
 			vi.spyOn(console, 'warn').mockImplementation(() => {})
-			tokenResponse = () => new Response('invalid_grant', { status: 400 })
+			tokenResponse = () =>
+				Response.json({ error: 'invalid_grant', error_description: 'Bad Request' }, { status: 400 })
 
 			const response = await callback({ state: validState, code: 'google-code' })
 
 			expect(response.status).toBe(500)
 			await expect(response.text()).resolves.toBe('Failed to fetch access token')
+			expect(console.warn).toHaveBeenCalledWith('Token exchange answered 400 (invalid_grant)')
 			expect(completeAuthorization).not.toHaveBeenCalled()
 		})
 
@@ -277,7 +279,7 @@ describe('GET /callback', () => {
 			expect(response.status).toBe(500)
 			// Fixed, so Google's own text reaches the log and never the caller.
 			await expect(response.text()).resolves.toBe('Failed to fetch user info')
-			expect(console.warn).toHaveBeenCalledWith('Google userinfo answered 401:', 'token expired')
+			expect(console.warn).toHaveBeenCalledWith('Google userinfo answered 401')
 			expect(completeAuthorization).not.toHaveBeenCalled()
 		})
 	})
