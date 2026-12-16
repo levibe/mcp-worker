@@ -1,7 +1,14 @@
 import type { AuthRequest, OAuthHelpers } from '@cloudflare/workers-oauth-provider'
 import { type Context, Hono } from 'hono'
 import { getCookie } from 'hono/cookie'
-import { FLOW_COOKIE, FLOW_MAX_AGE_SECONDS, flowCookie, openFlow, sealFlow } from './flow-cookie'
+import {
+	FLOW_COOKIE,
+	flowCookie,
+	flowExpiry,
+	flowSecondsLeft,
+	openFlow,
+	sealFlow,
+} from './flow-cookie'
 import type { FlowRecord } from './flow-cookie'
 import { NO_FRAMING_HEADERS } from './framing'
 import { isRecord } from './narrow'
@@ -153,8 +160,8 @@ const text = (message: string, status: number) =>
 	new Response(message, { status, headers: { 'Content-Type': 'text/plain; charset=UTF-8' } })
 
 /**
- * Builds the response for a page descriptor, carrying the resealed flow cookie and any cookies
- * already on `headers`.
+ * Builds the response for a page descriptor, carrying the sealed flow cookie for what is left of
+ * the record's window, and any cookies already on `headers`.
  *
  * The shell builds every response itself, and both details below are traps an adapter returning
  * its own `Response` would walk into. A `Headers` with `append` rather than an object literal,
@@ -162,8 +169,13 @@ const text = (message: string, status: number) =>
  * on POST /authorize that would silently drop the approval cookie. And never `Response.redirect`,
  * whose headers are immutable, so appending a cookie to one throws and the user gets a bare 500.
  */
-const pageResponse = (page: SignInPage, sealed: string, headers = new Headers()): Response => {
-	headers.append('Set-Cookie', flowCookie(sealed, FLOW_MAX_AGE_SECONDS))
+const pageResponse = (
+	page: SignInPage,
+	record: FlowRecord,
+	sealed: string,
+	headers = new Headers(),
+): Response => {
+	headers.append('Set-Cookie', flowCookie(sealed, flowSecondsLeft(record)))
 	if ('redirect' in page) {
 		headers.set('location', page.redirect)
 		return new Response(null, { headers, status: 302 })
@@ -255,12 +267,10 @@ export const createSignInHandler = <TEnv extends SignInSecrets, P>(
 		// here would be a bare 500 anyone could probe for with one form field. Not only forged input
 		// lands here: a missing COOKIE_ENCRYPTION_KEY throws too, reported to the caller as their
 		// mistake. The log line carries the real reason either way.
+		const record: FlowRecord = { nonce, request, data: begun.data ?? {}, expiresAt: flowExpiry() }
 		let sealed: string
 		try {
-			sealed = await sealFlow(
-				{ nonce, request, data: begun.data ?? {} },
-				c.env.COOKIE_ENCRYPTION_KEY,
-			)
+			sealed = await sealFlow(record, c.env.COOKIE_ENCRYPTION_KEY)
 		} catch (error) {
 			// The client id makes an oversized request diagnosable: the record is capped at what a
 			// cookie can hold, and a client with a very long `state` or redirect URI is the case.
@@ -271,7 +281,7 @@ export const createSignInHandler = <TEnv extends SignInSecrets, P>(
 			return text('Invalid request', 400)
 		}
 
-		return pageResponse(begun, sealed, new Headers(approvalHeaders))
+		return pageResponse(begun, record, sealed, new Headers(approvalHeaders))
 	}
 
 	/**
@@ -472,16 +482,14 @@ export const createSignInHandler = <TEnv extends SignInSecrets, P>(
 			if ('finish' in result) return finish(c, record, result.finish)
 			if ('refuse' in result) return text(result.refuse.message, result.refuse.status)
 
+			const next: FlowRecord = { ...record, data: result.data ?? record.data }
 			let sealed: string
 			try {
-				sealed = await sealFlow(
-					{ ...record, data: result.data ?? record.data },
-					c.env.COOKIE_ENCRYPTION_KEY,
-				)
+				sealed = await sealFlow(next, c.env.COOKIE_ENCRYPTION_KEY)
 			} catch (error) {
 				return failed(error)
 			}
-			return pageResponse(result, sealed)
+			return pageResponse(result, next, sealed)
 		})
 	}
 

@@ -15,7 +15,7 @@ import { beforeEach, describe, expect, it, vi, type Mock } from 'vitest'
 import type { AuthRequest, OAuthHelpers } from '@cloudflare/workers-oauth-provider'
 import { googleSignIn } from './google-sign-in'
 import { createSignInHandler } from './sign-in-handler'
-import { FLOW_COOKIE, openFlow, sealFlow } from './flow-cookie'
+import { FLOW_COOKIE, flowExpiry, openFlow, sealFlow } from './flow-cookie'
 import {
 	clientIdAlreadyApproved,
 	parseRedirectApproval,
@@ -64,7 +64,10 @@ const validState = NONCE
 
 /** A flow cookie as /authorize would have set it, sealed under the test secret. */
 const flowCookieFor = async (nonce = NONCE, request: object = authRequest) =>
-	`${FLOW_COOKIE}=${await sealFlow({ nonce, request: { ...request }, data: {} }, SECRET)}`
+	`${FLOW_COOKIE}=${await sealFlow(
+		{ nonce, request: { ...request }, data: {}, expiresAt: flowExpiry() },
+		SECRET,
+	)}`
 
 /** The flow cookie a response set, opened back into its record. */
 const flowRecordFrom = (response: Response) => {
