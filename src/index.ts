@@ -198,9 +198,15 @@ export const createMcpWorker = <TEnv extends SignInSecrets, C, P extends A, A = 
 	if (routes.length === 0) {
 		throw new TypeError('route must include at least one path')
 	}
+	// The SDK checks this too, but inside the per-request server, where a bad value would answer
+	// every request with a 500 rather than fail the deploy.
+	const maxToolInputElements = options.serverOptions?.maxToolInputElements ?? 10_000
+	if (!(maxToolInputElements >= 1)) {
+		throw new RangeError('maxToolInputElements must be at least 1, or Infinity')
+	}
 	const serverOptions: McpServerOptions = {
 		...options.serverOptions,
-		maxToolInputElements: options.serverOptions?.maxToolInputElements ?? 10_000,
+		maxToolInputElements,
 		cacheHints: options.cacheHints ?? {
 			'tools/list': { ttlMs: 300_000, cacheScope: 'private' },
 		},

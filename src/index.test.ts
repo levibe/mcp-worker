@@ -500,6 +500,12 @@ describe('the server and handler options', () => {
 		expect(serverOptionsGiven().maxToolInputElements).toBe(10_000)
 	})
 
+	it.each([0, -1, Number.NaN])('refuses a limit of %s when the worker is built', (limit) => {
+		expect(() =>
+			createMcpWorker(workerOptions({ serverOptions: { maxToolInputElements: limit } })),
+		).toThrow(RangeError)
+	})
+
 	it('hands the handler its options, with the route the factory owns', async () => {
 		const onerror = vi.fn()
 		createMcpWorker(
