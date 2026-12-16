@@ -1,3 +1,4 @@
+import type { ToolAnnotations } from '@modelcontextprotocol/server'
 import type { z } from 'zod'
 import type { DeclarableLevel } from './tool-ceilings'
 
@@ -45,6 +46,9 @@ export type InferParams<S extends z.ZodRawShape> = z.infer<z.ZodObject<S>>
  *
  * `successMessage` is how a write tool gets its worded confirmation without building a response
  * of its own — see `withErrorHandling` for why that matters.
+ *
+ * `annotations` are the MCP hints the level can't settle — see `LEVEL_HINTS` for those it does,
+ * and why they win over anything stated here.
  */
 export interface ToolDefinition<C> {
 	name: string
@@ -53,4 +57,5 @@ export interface ToolDefinition<C> {
 	schema: z.ZodRawShape
 	handler: (client: C, params: Record<string, unknown>) => Promise<unknown>
 	successMessage?: string
+	annotations?: Omit<ToolAnnotations, 'readOnlyHint'>
 }

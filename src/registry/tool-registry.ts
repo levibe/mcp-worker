@@ -1,7 +1,12 @@
 import type { McpServer } from '@modelcontextprotocol/server'
 import { z, type ZodRawShape } from 'zod'
 import type { InferParams, ToolDefinition } from './types'
-import { isWithinCeiling, type DeclarableLevel, type ResolvedCeilings } from './tool-ceilings'
+import {
+	isWithinCeiling,
+	LEVEL_HINTS,
+	type DeclarableLevel,
+	type ResolvedCeilings,
+} from './tool-ceilings'
 import { withErrorHandling } from './error-handling'
 
 /**
@@ -47,7 +52,11 @@ export const registerTools = <C>(
 		// a second time costs.
 		server.registerTool(
 			tool.name,
-			{ description: tool.description, inputSchema: z.object(tool.schema) },
+			{
+				description: tool.description,
+				inputSchema: z.object(tool.schema),
+				annotations: { ...tool.annotations, ...LEVEL_HINTS[tool.level] },
+			},
 			withErrorHandling(tool.handler.bind(null, client), tool.successMessage),
 		)
 	})
