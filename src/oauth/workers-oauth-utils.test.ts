@@ -140,12 +140,6 @@ describe('clientIdAlreadyApproved', () => {
 	})
 })
 
-// #3. These fields are rendered into `href` and `src` attributes. `sanitizeHtml` escapes
-// `&<>"'`, none of which a dangerous scheme needs, so `javascript:` used to reach the page
-// untouched and ran on this worker's own origin when clicked. `/register` is public and ran
-// under workers-oauth-provider 0.0.5, which checked only that these were strings, and records
-// written then have no TTL and are read back unvalidated — so the check has to be here at
-// render time, not only at registration.
 describe('renderApprovalDialog framing', () => {
 	it('refuses to be framed', () => {
 		const response = renderApprovalDialog(new Request('https://mcp.example.com/authorize'), {
@@ -159,6 +153,12 @@ describe('renderApprovalDialog framing', () => {
 	})
 })
 
+// #3. These fields are rendered into `href` and `src` attributes. `sanitizeHtml` escapes
+// `&<>"'`, none of which a dangerous scheme needs, so `javascript:` used to reach the page
+// untouched and ran on this worker's own origin when clicked. `/register` is public and ran
+// under workers-oauth-provider 0.0.5, which checked only that these were strings, and records
+// written then have no TTL and are read back unvalidated — so the check has to be here at
+// render time, not only at registration.
 describe('renderApprovalDialog link schemes', () => {
 	const dangerous = [
 		['a javascript: URL', 'javascript:alert(document.cookie)'],
