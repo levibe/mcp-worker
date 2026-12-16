@@ -124,8 +124,14 @@ export interface SignInStep<TEnv, P> {
  * Members are properties rather than methods on purpose. Method shorthand is checked
  * bivariantly, which would let an adapter that reads `env.GOOGLE_CLIENT_ID` type-check against an
  * `Env` that lacks it; a property's function type is checked strictly.
+ *
+ * `P` is what the grant holds and `A` what an access token carries, which `createClient` and tools
+ * read. They differ only for an adapter whose `refresh` splits an access token off with
+ * `accessTokenUpstream`, e.g. to keep the upstream refresh token out of tools' reach. `P` must
+ * satisfy `A` (typically `A` is a subset of its fields), because an access token issued without
+ * a split carries the grant's props.
  */
-export interface SignInAdapter<TEnv, P> {
+export interface SignInAdapter<TEnv, P extends A, A = P> {
 	/** Runs once the user has approved the client. Usually a redirect upstream. */
 	readonly begin: (c: SignInContext<TEnv>, input: { state: string }) => Awaitable<SignInBeginResult>
 	readonly steps: readonly SignInStep<TEnv, P>[]
@@ -135,6 +141,79 @@ export interface SignInAdapter<TEnv, P> {
 	 * flight cannot land past it.
 	 */
 	readonly gate?: (c: SignInContext<TEnv>) => Awaitable<SignInRefusal | undefined>
+	/**
+	 * Runs when a client exchanges a code or a refresh token at `/token`, with the grant's upstream
+	 * props, so a deployment holding an upstream session per grant can refresh it in step with the
+	 * MCP token. Absent, tokens are issued with the props sign-in wrote, unchanged.
+	 *
+	 * Throw `SignInExpired` when the upstream session is gone: the grant is revoked and the client is
+	 * told `invalid_grant`, which sends it back through sign-in. Any other throw answers
+	 * `temporarily_unavailable` and leaves the grant alone, so a passing upstream outage doesn't cost
+	 * the user their connection. Either way no token is issued.
+	 *
+	 * May run twice at once for one grant with the same upstream props, and the provider keeps the
+	 * last write. An upstream that refuses a reused refresh token should surface that as a plain
+	 * throw, never `SignInExpired`, or a duplicate request revokes a grant the other one renewed.
+	 * Bound that, though: a duplicate presents a token the other request already rotated away, which
+	 * the grant never presents again, while a lost rotation presents the same rejected token on every
+	 * refresh. Reuse rejections of one token that keep coming past a window (ten minutes, say) mean
+	 * the grant is ended: throw `SignInExpired` then, or it answers `temporarily_unavailable` until
+	 * its refresh token lapses (90 days by default). The README's "Refresh" section has the recipe.
+	 */
+	readonly refresh?: (
+		input: SignInRefreshInput<TEnv, P>,
+	) => Awaitable<SignInRefreshResult<P, A> | void>
+}
+
+/** The grant a token request is for. */
+export interface SignInGrant {
+	/**
+	 * `authorization_code` is the first token after sign-in, when the upstream session is minutes
+	 * old: an adapter will usually not refresh it then, only split it with `accessTokenUpstream`.
+	 * `refresh_token` is every token after that.
+	 */
+	type: 'authorization_code' | 'refresh_token'
+	grantId: string
+	userId: string
+	clientId: string
+	scope: string[]
+}
+
+/**
+ * `env` is the consumer's env without the provider's helpers: the token endpoint is answered by
+ * the provider itself, which injects `OAUTH_PROVIDER` only into the handlers it calls.
+ */
+export interface SignInRefreshInput<TEnv, P> {
+	readonly env: TEnv
+	readonly upstream: P
+	readonly grant: SignInGrant
+}
+
+/**
+ * `upstream` replaces the grant's upstream props from now on, e.g. a rotated refresh token.
+ * `accessTokenUpstream` is what this one access token carries instead, so a tool can hold an
+ * upstream access token without the grant's refresh token ever reaching it. Absent, the access
+ * token carries the grant's (new or unchanged) upstream props.
+ */
+export interface SignInRefreshResult<P, A = P> {
+	upstream?: P
+	accessTokenUpstream?: A
+	/**
+	 * How long this exchange's MCP access token lives, in whole seconds, at least 60. Absent, the
+	 * worker's `accessTokenTTL` applies. Keep it no longer than what is left of the upstream access
+	 * token the MCP one carries, less a margin: the upstream token was issued first, so its full
+	 * lifetime would let the MCP token outlive it. A value that is not whole is floored, and one
+	 * under 60 (or not finite) is raised to 60, with an error logged either way.
+	 */
+	accessTokenTTL?: number
+}
+
+/** Thrown from an adapter's `refresh` when the upstream session is gone for good. */
+export class SignInExpired extends Error {
+	constructor(message = 'The upstream session has ended') {
+		super(message)
+		this.name = 'SignInExpired'
+	}
 }
 
 /**
@@ -146,6 +225,17 @@ export interface GrantProps<P> {
 	user: { id: string; label: string }
 	upstream: P
 }
+
+/**
+ * The envelope's shape, which is all this can check: `upstream` is the adapter's and opaque here.
+ * A reshape of the envelope itself would want a version field rather than a second shape test.
+ */
+export const isGrantProps = (props: unknown): props is GrantProps<unknown> =>
+	isRecord(props) &&
+	isRecord(props.user) &&
+	typeof props.user.id === 'string' &&
+	typeof props.user.label === 'string' &&
+	'upstream' in props
 
 export interface SignInHandlerOptions {
 	/** Shown on the approval dialog: the product identity, the one part of consent that is the
@@ -195,8 +285,8 @@ const stringFields = (body: Record<string, unknown>): Record<string, string> =>
  * then `completeAuthorization`. Every route answers an unauthenticated caller with a fixed
  * message and logs the real reason, because each of them is reachable by anyone.
  */
-export const createSignInHandler = <TEnv extends SignInSecrets, P>(
-	adapter: SignInAdapter<TEnv, P>,
+export const createSignInHandler = <TEnv extends SignInSecrets, P extends A, A>(
+	adapter: SignInAdapter<TEnv, P, A>,
 	options: SignInHandlerOptions,
 ) => {
 	const seen = new Set<string>()

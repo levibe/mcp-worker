@@ -1,13 +1,16 @@
-export { createSignInHandler } from './sign-in-handler'
+export { createSignInHandler, SignInExpired } from './sign-in-handler'
 export type {
 	GrantProps,
 	SignInAdapter,
 	SignInBeginResult,
 	SignInBindings,
 	SignInContext,
+	SignInGrant,
 	SignInHandlerOptions,
 	SignInIdentity,
 	SignInPage,
+	SignInRefreshInput,
+	SignInRefreshResult,
 	SignInRefusal,
 	SignInSecrets,
 	SignInStep,

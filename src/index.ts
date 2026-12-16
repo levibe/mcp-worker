@@ -1,13 +1,18 @@
-import OAuthProvider, { OAuthError } from '@cloudflare/workers-oauth-provider'
+import OAuthProvider, {
+	getOAuthApi,
+	OAuthError,
+	type OAuthProviderOptions,
+} from '@cloudflare/workers-oauth-provider'
 import { McpServer, type ServerOptions } from '@modelcontextprotocol/server'
 import { createMcpHandler } from 'agents/mcp/server'
-import { isRecord } from './oauth/narrow'
 import {
 	createSignInHandler,
 	type GrantProps,
+	isGrantProps,
 	type SignInAdapter,
 	type SignInSecrets,
 } from './oauth/sign-in-handler'
+import { createTokenExchange } from './oauth/token-exchange'
 import type { ToolDefinition } from './registry/types'
 import { announceWithheldTools, registerAllTools } from './registry/tool-registry'
 import { resolveCeilings, type ResolvedCeilings } from './registry/tool-ceilings'
@@ -24,14 +29,18 @@ export type {
 	GrantProps,
 	SignInAdapter,
 	SignInContext,
+	SignInGrant,
 	SignInIdentity,
+	SignInRefreshInput,
+	SignInRefreshResult,
 	SignInRefusal,
 	SignInSecrets,
 	SignInStep,
 	SignInStepInput,
 } from './oauth/sign-in-handler'
+export { SignInExpired } from './oauth/sign-in-handler'
 
-export interface McpWorkerOptions<TEnv extends SignInSecrets, C, P> {
+export interface McpWorkerOptions<TEnv extends SignInSecrets, C, P extends A, A = P> {
 	/** Passed to `new McpServer(...)` — rebuilt per request, never hoisted, by construction. */
 	server: { name: string; version: string; description?: string }
 	toolCategories: Record<string, ToolDefinition<C>[]>
@@ -39,16 +48,17 @@ export interface McpWorkerOptions<TEnv extends SignInSecrets, C, P> {
 	 * How users sign in, e.g. `googleSignIn({ requireAllowedEmails: true })`. Required rather
 	 * than defaulting to Google: a default would have to carry Google's env constraint through
 	 * overloads, and the type errors those produce point nowhere near the cause. The factory infers
-	 * `TEnv` and the props type from here.
+	 * `TEnv` and the props types from here.
 	 */
-	signIn: SignInAdapter<TEnv, P>
+	signIn: SignInAdapter<TEnv, P, A>
 	/**
 	 * Built fresh per request. Must be cheap: configuration only, no connections. `props` is what
 	 * sign-in encrypted into the caller's access token: the signed-in user, plus the adapter's own
 	 * props as `upstream`, so a client that acts as that user (rather than under one shared
-	 * credential from `env`) reads it here.
+	 * credential from `env`) reads it here. Typed as what an access token carries, which is the
+	 * grant's props unless the adapter's `refresh` splits off a narrower `accessTokenUpstream`.
 	 */
-	createClient: (env: TEnv, props: GrantProps<P>) => C
+	createClient: (env: TEnv, props: GrantProps<A>) => C
 	/** Where the raw ceilings config lives, e.g. `(env) => env.TOOL_CEILINGS`. */
 	ceilingsFrom: (env: TEnv) => unknown
 	/**
@@ -65,6 +75,14 @@ export interface McpWorkerOptions<TEnv extends SignInSecrets, C, P> {
 	 * zendesk-mcp-cloudflare does, next to the year-long figure in its own index.ts.
 	 */
 	refreshTokenTTL?: number
+	/**
+	 * How long an MCP access token lives, in seconds, unless the adapter's `refresh` returns its own
+	 * `accessTokenTTL` for that exchange. The provider library's default (one hour) unless set. An
+	 * adapter whose tokens carry an upstream access token should return the per-exchange value
+	 * rather than lean on this: the upstream token is issued before the MCP one, so a fixed number
+	 * equal to the upstream's lifetime lets the MCP token outlive it.
+	 */
+	accessTokenTTL?: number
 	/**
 	 * Which path the MCP endpoint answers on. Default '/mcp'. Whatever is passed reaches two
 	 * places that must agree — the `apiHandlers` key on the OAuth provider and
@@ -123,17 +141,6 @@ export interface McpWorkerOptions<TEnv extends SignInSecrets, C, P> {
 }
 
 /**
- * The envelope's shape, which is all this can check: `upstream` is the adapter's and opaque here.
- * A reshape of the envelope itself would want a version field rather than a second shape test.
- */
-const isGrantProps = (props: unknown): boolean =>
-	isRecord(props) &&
-	isRecord(props.user) &&
-	typeof props.user.id === 'string' &&
-	typeof props.user.label === 'string' &&
-	'upstream' in props
-
-/**
  * Builds the whole Worker: the OAuth provider around a streamable-HTTP MCP endpoint, with
  * per-group tool ceilings resolved from config on every request. Returns the instance to
  * `export default`.
@@ -151,8 +158,8 @@ const isGrantProps = (props: unknown): boolean =>
  *   called once at the consumer's module scope, so this closure's lifetime is the isolate's.
  *   Two first requests racing can double-log; that is benign and not worth a lock.
  */
-export const createMcpWorker = <TEnv extends SignInSecrets, C, P>(
-	options: McpWorkerOptions<TEnv, C, P>,
+export const createMcpWorker = <TEnv extends SignInSecrets, C, P extends A, A = P>(
+	options: McpWorkerOptions<TEnv, C, P, A>,
 ): OAuthProvider<TEnv> => {
 	let announced = false
 
@@ -174,7 +181,7 @@ export const createMcpWorker = <TEnv extends SignInSecrets, C, P>(
 
 	const createServer = (
 		env: TEnv,
-		props: GrantProps<P>,
+		props: GrantProps<A>,
 		ceilings: ResolvedCeilings['ceilings'],
 	) => {
 		const server = new McpServer(options.server, { cacheHints })
@@ -225,8 +232,9 @@ export const createMcpWorker = <TEnv extends SignInSecrets, C, P>(
 				)
 			}
 			// The provider types props as unknown because it can't know what sign-in wrote. Past the
-			// envelope check the shell is the only writer, and the upstream half is the adapter's own.
-			const props = ctx.props as GrantProps<P>
+			// envelope check the shell wrote the envelope, and the upstream half is the adapter's own:
+			// sign-in's props or the `accessTokenUpstream` its `refresh` split off, both an `A`.
+			const props = ctx.props as GrantProps<A>
 
 			return createMcpHandler(() => createServer(env, props, resolved.ceilings), {
 				route: handlerRoute,
@@ -237,24 +245,51 @@ export const createMcpWorker = <TEnv extends SignInSecrets, C, P>(
 		},
 	})
 
-	return new OAuthProvider({
+	/**
+	 * The env of the requests this isolate answers, for the token exchange. The provider calls
+	 * `tokenExchangeCallback` with the grant and nothing of the request, so an adapter's `refresh`
+	 * could not otherwise reach its config. Read from a closure rather than threaded through,
+	 * because the provider is built once and its options are fixed.
+	 *
+	 * Sound because an isolate runs one version of one Worker, so every request it answers carries
+	 * the same bindings: a concurrent request overwriting this writes an equivalent env. It is the
+	 * same per-isolate lifetime the announcement flag above relies on.
+	 */
+	let isolateEnv: TEnv | undefined
+
+	const providerOptions: OAuthProviderOptions<TEnv> = {
 		apiHandlers: Object.fromEntries(routes.map((r) => [r, makeMcpHandler(r)])),
 		authorizeEndpoint: '/authorize',
 		clientRegistrationEndpoint: '/register',
 		defaultHandler: createSignInHandler(options.signIn, { approvalDialog: options.approvalDialog }),
 		clientRegistrationTTL: options.clientRegistrationTTL ?? 34_560_000,
 		refreshTokenTTL: options.refreshTokenTTL ?? 7_776_000,
+		...(options.accessTokenTTL !== undefined ? { accessTokenTTL: options.accessTokenTTL } : {}),
 		tokenEndpoint: '/token',
-		// A grant minted before the props envelope still refreshes cleanly on its own, and its new
-		// access token answers 401 on the MCP route all the same, so a client would refresh and retry
-		// in a loop and never sign in again. Refusing the refresh as invalid_grant is what sends it
-		// back through /authorize.
-		tokenExchangeCallback: ({ props }) => {
-			if (!isGrantProps(props)) {
-				throw new OAuthError('invalid_grant', {
-					description: 'This grant predates the current sign-in; sign in again',
+		tokenExchangeCallback: createTokenExchange(options.signIn, {
+			env: () => {
+				if (isolateEnv !== undefined) return isolateEnv
+				// Unreachable while the fetch override below is in place: every request records its env
+				// before the provider sees it. Refused rather than run without config.
+				console.error('Token exchange ran before any request recorded an env')
+				throw new OAuthError('server_error', {
+					description: 'Token issuance is unavailable',
+					statusCode: 500,
 				})
-			}
-		},
-	})
+			},
+			revokeGrant: (env, grantId, userId) =>
+				getOAuthApi(providerOptions, env).revokeGrant(grantId, userId),
+		}),
+	}
+	const provider = new OAuthProvider(providerOptions)
+
+	// Still the provider instance, not a wrapper around it, so a consumer keeps everything else on
+	// it (`purgeExpiredData` from a scheduled handler, for one). Only `fetch` gains a line: it
+	// records the env before the provider answers, the token endpoint included.
+	provider.fetch = (request, env, ctx) => {
+		isolateEnv = env
+		return OAuthProvider.prototype.fetch.call(provider, request, env, ctx)
+	}
+
+	return provider
 }

@@ -16,6 +16,12 @@ Hoisting the server to module scope to save rebuilding the tools is the mistake 
 
 The second invariant is the announcement. `announceWithheldTools` is separate from `registerAllTools` because since the per-request rebuild, anything logged as a side effect of registration would repeat on every tool call. The ceilings come from `env`, which module scope never sees on Workers, so the announcement runs from inside `fetch` behind a once-per-isolate flag — the factory is called once at the consumer's module scope, so its closure lifetime is the isolate's. A refused config is deliberately not folded into that once: failing closed is otherwise invisible, so the refusal is logged on every request it affects while the announcement happens once.
 
+## The token exchange reads env from the isolate
+
+The provider calls `tokenExchangeCallback` with the grant and nothing of the request, so an adapter's `refresh` has no env of its own to read. The factory overrides `fetch` on the provider instance to record each request's env in a closure the callback reads. Two things look refactorable and are not. Returning a wrapper object instead of the instance would drop the provider's other members, `purgeExpiredData` among them, which a consumer calls from a scheduled handler. Threading env through `AsyncLocalStorage` would make `nodejs_compat` a requirement for a value that is the same on every request anyway: an isolate runs one version of one Worker, so a concurrent request overwriting the closure writes equivalent bindings.
+
+A refresh failure answers `invalid_grant` only for `SignInExpired`, which also revokes the grant; anything else answers `temporarily_unavailable` and keeps it. Collapsing the two would turn every upstream blip into a forced sign-in.
+
 ## The tool list's TTL is the only staleness bound
 
 `cacheHints` defaults to five minutes on `tools/list`, `cacheScope: 'private'`. The TTL is not a hint that a client may re-check sooner; it is the only bound on staleness there is, because this architecture cannot tell a client the list changed — `tools/list_changed` needs a long-lived handler holding an event bus, and the handler is rebuilt per request, so every request gets a fresh bus with no subscribers. Hoisting the bus would not fix it either: it would be per-isolate, reaching only the clients that happened to land where something changed. So read the number as an answer to "how long may a client go on offering a tool we have removed", and raise it only with that question in view.

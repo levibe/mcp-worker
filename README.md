@@ -90,7 +90,7 @@ No type arguments: the factory infers the env from `signIn` and your own functio
 
 The factory owns two invariants that fail silently under local testing and loudly under load: the `McpServer` and the client are rebuilt for every request, and the withheld-tools announcement runs once per isolate from inside `fetch`. Do not reconstruct this wiring by hand to save a dependency; the doc comment on `createMcpWorker` explains what goes wrong.
 
-Defaults a deployment can override, each documented on `McpWorkerOptions`: `route` (`/mcp`, or an array to mount the endpoint on several paths at once — `['/mcp', '/']` also answers at a bare subdomain root, though the bare root works only for clients you drive yourself and not for Claude's hosted connector, which needs the `/mcp` URL; the doc comment on `route` explains why), `refreshTokenTTL` (90 days; a risk-posture decision, so state your own number when your deployment has its own argument), `clientRegistrationTTL` (400 days), `cacheHints` (five minutes on `tools/list`), and `allowedOriginHostnames` (widen browser origins one hostname at a time, never with a wildcard). `googleSignIn` takes `requireAllowedEmails` (off; when true, a blank or unset `ALLOWED_EMAILS` refuses every sign-in instead of admitting anyone — state it on a deployment whose tools are not for strangers).
+Defaults a deployment can override, each documented on `McpWorkerOptions`: `route` (`/mcp`, or an array to mount the endpoint on several paths at once: `['/mcp', '/']` also answers at a bare subdomain root, though the bare root works only for clients you drive yourself and not for Claude's hosted connector, which needs the `/mcp` URL; the doc comment on `route` explains why), `refreshTokenTTL` (90 days; a risk-posture decision, so state your own number when your deployment has its own argument), `clientRegistrationTTL` (400 days), `accessTokenTTL` (the OAuth provider library's default of one hour; when `refresh` hands tools an upstream access token, return a per-exchange `accessTokenTTL` from `refresh` instead, as "Refresh" below describes), `cacheHints` (five minutes on `tools/list`), and `allowedOriginHostnames` (widen browser origins one hostname at a time, never with a wildcard). `googleSignIn` takes `requireAllowedEmails` (off; when true, a blank or unset `ALLOWED_EMAILS` refuses every sign-in instead of admitting anyone; state it on a deployment whose tools are not for strangers).
 
 ## Sign-in
 
@@ -118,6 +118,40 @@ export const mySignIn: SignInAdapter<MySecrets, MyProps> = {
 The shell owns consent, the flow cookie, the nonce check and every response, so an adapter cannot skip them. Steps return descriptors, not `Response`s: `{ redirect }` or `{ html }` (either may carry `data`, which the shell keeps in the sealed flow cookie for the next step), `{ refuse: { status, message } }` with a fixed message, or `{ finish }`. A step that throws answers a fixed 502. `userId` must not contain `:`, which the OAuth provider's token format uses as a separator.
 
 Every grant's props are an envelope, `{ user: { id, label }, upstream }`, where `upstream` is the adapter's own props. `createClient` receives them as its second argument, and a tool reads them through `getMcpAuthContext()`.
+
+### Refresh
+
+An adapter that holds an upstream session per grant adds `refresh`, which runs whenever a client exchanges a code or a refresh token at `/token`:
+
+```ts
+// Seconds left on an upstream access token, less a margin for clock skew and the request in flight.
+const ttlFor = (expiresAt: number) => Math.floor(expiresAt - Date.now() / 1000) - 300
+
+refresh: async ({ env, upstream, grant }) => {
+	// grant.type is 'authorization_code' for the first token after sign-in, 'refresh_token' after.
+	// Reuse the token sign-in got only while what's left of it covers the 60-second minimum.
+	if (grant.type === 'authorization_code' && ttlFor(upstream.expiresAt) >= 60) {
+		return {
+			accessTokenUpstream: { accessToken: upstream.accessToken },
+			accessTokenTTL: ttlFor(upstream.expiresAt), // what is left of the token sign-in got
+		}
+	}
+	const session = await refreshUpstream(env, upstream.refreshToken) // throw SignInExpired if it's gone
+	return {
+		upstream: session, // the grant's props from now on, e.g. a rotated refresh token
+		accessTokenUpstream: { accessToken: session.accessToken }, // only this access token's
+		accessTokenTTL: ttlFor(session.expiresAt),
+	}
+}
+```
+
+`accessTokenUpstream` lets a tool hold the upstream access token while the upstream refresh token stays on the grant. Type the adapter as `SignInAdapter<Env, Grant, Token>` to say what an access token carries: `createClient` then receives `Token`, and `Grant` must satisfy `Token`, since a token issued without a split carries the grant's props. The third parameter defaults to the second, so an adapter that never splits needs no change. `accessTokenTTL` sets how long this exchange's MCP access token lives: keep it no longer than the upstream access token's remaining lifetime, with a margin, so a client refreshes before the token a tool holds expires. The upstream token is issued before the MCP one, so even its full lifetime is too long. Give whole seconds, at least 60: anything else is logged and corrected to the nearest value that is, rather than refused, so a rotation `refresh` already made isn't lost. Raising a short value to 60 can outlive the upstream token, so when too little is left, refresh upstream first, as the example does. Absent, `createMcpWorker`'s `accessTokenTTL` applies.
+
+Throw `SignInExpired` when the upstream session has ended: the grant is revoked and the client is told `invalid_grant`, which sends the user back through sign-in. Any other throw answers `temporarily_unavailable` and keeps the grant, so an upstream outage doesn't disconnect anyone. `googleSignIn` has no `refresh`; a periodic re-check of the Google account would go there.
+
+Two exchanges for one grant can run at once (a client retrying a refresh it thinks failed, or presenting its previous refresh token, which the provider still accepts), and the provider writes the grant back without a compare-and-set. So `refresh` may see the same upstream refresh token twice, and the last write wins. An upstream that rotates refresh tokens works only if presenting a superseded one again re-issues the same successor rather than revoking the session. Where it can't, throw a plain error on a reuse rejection, not `SignInExpired`, so the duplicate request fails as `temporarily_unavailable` and the grant survives. A KV lock wouldn't serialize these: KV is eventually consistent.
+
+Bound that, though. A duplicate's rejection is a one-off, but if a rotated refresh token is ever lost (the grant write after the exchange failing, say), every later refresh is rejected as reuse, and without a bound the grant answers `temporarily_unavailable` until its refresh token lapses (90 days by default). Note the first reuse rejection of each upstream refresh token (in KV under a hash of the token, say, with a TTL no shorter than the grant's refresh token's, so a client that retries rarely still reaches the bound). When a reuse rejection finds a note for the same token more than ten minutes old, throw `SignInExpired` so the user signs in again. A duplicate presents a token the winning refresh already rotated away, which the grant never presents again; a lost rotation presents the same token every time.
 
 ## The companion env.d.ts
 
