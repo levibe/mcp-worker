@@ -222,11 +222,11 @@ Handlers return the client's result and pass a worded confirmation as the final 
 export default createMcpWorker({
 	// …
 	serverOptions: { instructions: 'Search before you create.', maxToolInputElements: 2_000 },
-	handlerOptions: { maxRequestBodySize: 256 * 1024 },
+	handlerOptions: { onerror: (error) => console.error('mcp handler', error) },
 })
 ```
 
-`maxToolInputElements` defaults to 10,000, where the SDK leaves it unlimited (GHSA-46jr-4wx8-v453): a tool call whose arguments hold more array elements and object members, counting keys at every level including the top, answers `isError` without the tool running. `maxRequestBodySize` reaches only clients on MCP revision 2026-07-28, not those `agents` serves through its 2025-era compatibility lane. The doc comments on both options give the reasoning.
+`maxToolInputElements` defaults to 10,000, where the SDK leaves it unlimited (GHSA-46jr-4wx8-v453): a tool call whose arguments hold more array elements and object members, counting keys at every level including the top, answers `isError` without the tool running. `maxRequestBodySize` limits what a request can make the Worker read only together with `legacy: 'reject'`, which refuses 2025-era clients. Without it, `agents` reads every request up to 4 MiB to decide whether it is a 2025-era request before the limit applies. The doc comments on both options give the reasoning.
 
 ## Peer dependencies and the two-zod hazard
 

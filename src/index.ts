@@ -156,10 +156,13 @@ export interface McpWorkerOptions<TEnv extends SignInSecrets, C, P extends A, A 
 	 * auth context is always the grant's props. One overlap remains: while `allowedOriginHostnames`
 	 * is unset, a `corsOptions.origin` here also joins the default origin allowlist.
 	 *
-	 * `maxRequestBodySize` reaches only requests on MCP revision 2026-07-28: `agents` answers
-	 * 2025-era requests through a compatibility lane of its own that reads up to the SDK's 4 MiB
-	 * default whatever this says. `legacy: 'reject'` closes that lane, refusing 2025-era clients.
-	 * `maxToolInputElements` sits on the server, so it covers both.
+	 * `maxRequestBodySize` bounds what a request can make the Worker read only with
+	 * `legacy: 'reject'`. On the default, `agents` first reads and parses every POST body up to the
+	 * SDK's 4 MiB default to tell whether it is a 2025-era request, and serves those through a
+	 * compatibility lane of its own with the same 4 MiB default; this limit then refuses an
+	 * oversized 2026-07-28 request only after it was read. `legacy: 'reject'` skips that read and
+	 * closes the lane, refusing 2025-era clients. `maxToolInputElements` sits on the server, so it
+	 * covers both.
 	 */
 	handlerOptions?: Omit<CreateMcpHandlerOptions, 'allowedOriginHostnames' | 'authContext' | 'route'>
 }
