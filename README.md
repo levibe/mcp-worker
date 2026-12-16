@@ -240,6 +240,8 @@ peerDependencyRules:
     'agents>@modelcontextprotocol/server': '2.5.0'
 ```
 
+npm refuses the same conflict with `ERESOLVE`; the equivalent there is an `overrides` entry in `package.json`, `"agents": { "@modelcontextprotocol/server": "$@modelcontextprotocol/server" }`.
+
 The same hazard is why `pnpm link` must not be used to verify this package against a consumer: a linked package resolves imports through its own `node_modules`, which holds its devDependency copy of zod, so a linked run executes the exact two-instance topology the peer strategy exists to prevent. Verify with `pnpm pack` and a tarball install instead. Linking stays useful only for type-checking during the inner loop.
 
 ## Invariants the code holds
