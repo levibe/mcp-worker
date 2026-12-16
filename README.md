@@ -141,7 +141,7 @@ refresh: async ({ env, upstream, grant }) => {
 
 Throw `SignInExpired` when the upstream session has ended: the grant is revoked and the client is told `invalid_grant`, which sends the user back through sign-in. Any other throw answers `temporarily_unavailable` and keeps the grant, so an upstream outage doesn't disconnect anyone. `googleSignIn` has no `refresh`; a periodic re-check of the Google account would go there.
 
-Two exchanges for one grant can run at once (a client retrying a refresh it thinks failed), so `refresh` may see the same upstream refresh token twice. An upstream that rotates refresh tokens has to tolerate that, or the second call ends the session.
+Two exchanges for one grant can run at once (a client retrying a refresh it thinks failed, or presenting its previous refresh token, which the provider still accepts), and the provider writes the grant back without a compare-and-set. So `refresh` may see the same upstream refresh token twice, and the last write wins. An upstream that rotates refresh tokens works only if presenting a superseded one again re-issues the same successor rather than revoking the session. Where it can't, throw a plain error on a reuse rejection, not `SignInExpired`, so the duplicate request fails as `temporarily_unavailable` and the grant survives. A KV lock wouldn't serialize these: KV is eventually consistent.
 
 ## The companion env.d.ts
 

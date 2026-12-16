@@ -136,6 +136,10 @@ export interface SignInAdapter<TEnv, P> {
 	 * told `invalid_grant`, which sends it back through sign-in. Any other throw answers
 	 * `temporarily_unavailable` and leaves the grant alone, so a passing upstream outage doesn't cost
 	 * the user their connection. Either way no token is issued.
+	 *
+	 * May run twice at once for one grant with the same upstream props, and the provider keeps the
+	 * last write. An upstream that refuses a reused refresh token should surface that as a plain
+	 * throw, never `SignInExpired`, or a duplicate request revokes a grant the other one renewed.
 	 */
 	readonly refresh?: (
 		input: SignInRefreshInput<TEnv, P>,
