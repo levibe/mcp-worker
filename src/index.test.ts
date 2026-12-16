@@ -44,7 +44,7 @@ const toolCategories = {
 	widgets: [createTool('list_widgets', 'read', 'List widgets', {}, async () => ({}))],
 }
 
-type StubProps = { name: string; email: string; accessToken: string }
+type StubProps = { name?: string; email: string; accessToken: string }
 
 const workerOptions = (
 	over: Partial<McpWorkerOptions<StubEnv, StubClient, StubProps>> = {},

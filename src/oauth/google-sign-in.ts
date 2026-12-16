@@ -27,7 +27,8 @@ export interface GoogleHandlerSecrets extends SignInSecrets {
  * `props.upstream` in `createClient` and through `getMcpAuthContext()` in a tool.
  */
 export interface GoogleProps {
-	name: string
+	/** Absent when Google omits it. The grant's label falls back to `email`; this does not. */
+	name?: string
 	email: string
 	accessToken: string
 }
@@ -144,7 +145,7 @@ export const googleSignIn = (
 					verified_email: verifiedEmail,
 				} = (await userResponse.json()) as {
 					id: string
-					name: string
+					name?: string
 					email: string
 					verified_email?: boolean
 				}

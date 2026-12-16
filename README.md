@@ -140,7 +140,7 @@ interface Env {
 
 - Replace `requireAllowedEmails` at the top level with `signIn: googleSignIn({ requireAllowedEmails })`, or `googleSignIn()` without it.
 - Drop the explicit type arguments to `createMcpWorker` and annotate `createClient`'s `env` instead.
-- Read the Google props as `props.upstream` (`name`, `email`, `accessToken`) and the signed-in user as `props.user`.
+- Read the Google props as `props.upstream` (`email`, `accessToken`, and `name` when Google supplies one) and the signed-in user as `props.user`.
 - Every grant issued before the upgrade answers `invalid_token` once and its user signs in again, because its props predate the envelope. Flows in progress at deploy also fail once.
 
 ## The OAUTH_KV assumption

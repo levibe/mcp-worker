@@ -756,6 +756,8 @@ describe('GET /callback', () => {
 		expect(completeAuthorization).toHaveBeenCalledWith(
 			expect.objectContaining({ metadata: { label: 'ada@example.com' } }),
 		)
+		// The label falls back; the props say only what Google said.
+		expect(completeAuthorization.mock.calls[0][0].props.upstream.name).toBeUndefined()
 	})
 
 	it('completes the authorization and redirects the client back to its own callback', async () => {
