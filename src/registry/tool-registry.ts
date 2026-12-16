@@ -1,7 +1,12 @@
-import type { McpServer, ToolAnnotations } from '@modelcontextprotocol/server'
+import type { McpServer } from '@modelcontextprotocol/server'
 import { z, type ZodRawShape } from 'zod'
 import type { InferParams, ToolDefinition } from './types'
-import { isWithinCeiling, type DeclarableLevel, type ResolvedCeilings } from './tool-ceilings'
+import {
+	isWithinCeiling,
+	LEVEL_HINTS,
+	type DeclarableLevel,
+	type ResolvedCeilings,
+} from './tool-ceilings'
 import { withErrorHandling } from './error-handling'
 
 /**
@@ -11,20 +16,6 @@ import { withErrorHandling } from './error-handling'
  */
 const ceilingFor = (ceilings: ResolvedCeilings['ceilings'], group: string): DeclarableLevel =>
 	ceilings[group] ?? 'read'
-
-/**
- * A tool's MCP annotations, with what its level decides laid over what the definition states.
- *
- * The level wins rather than the definition because a hint that contradicts it misleads in the
- * unsafe direction: a write marked read-only, or a delete marked additive, is one a client may
- * run without asking. Only `delete` settles `destructiveHint`; `stage` and `write` can be either,
- * so it stays the definition's call there, and unset means destructive by the spec's default.
- */
-const annotationsFor = <C>({ level, annotations }: ToolDefinition<C>): ToolAnnotations => ({
-	...annotations,
-	readOnlyHint: level === 'read',
-	...(level === 'delete' && { destructiveHint: true }),
-})
 
 /**
  * Registers the tools the ceiling permits, returning the names of those it withheld.
@@ -64,7 +55,7 @@ export const registerTools = <C>(
 			{
 				description: tool.description,
 				inputSchema: z.object(tool.schema),
-				annotations: annotationsFor(tool),
+				annotations: { ...tool.annotations, ...LEVEL_HINTS[tool.level] },
 			},
 			withErrorHandling(tool.handler.bind(null, client), tool.successMessage),
 		)

@@ -56,6 +56,16 @@ const handlerRegisteredBy = (server: StubbedServer): (() => Promise<McpToolRespo
 	return handler
 }
 
+/** The config the server was given alongside the name, which is what `tools/list` reports. */
+const configRegisteredBy = (server: StubbedServer) => {
+	const [, config] = server.registerTool.mock.calls[0] as unknown as [
+		string,
+		{ inputSchema: z.ZodType; annotations: unknown },
+	]
+
+	return config
+}
+
 const textOf = (response: McpToolResponse) => response.content[0].text
 
 /** A tool of the given level that does nothing, since only its level decides its fate here. */
@@ -152,12 +162,7 @@ describe('registerTools', () => {
 
 		register(server, [tool])
 
-		const [, config] = server.registerTool.mock.calls[0] as unknown as [
-			string,
-			{ inputSchema: z.ZodType },
-		]
-
-		expect(config.inputSchema.parse({ page: 2 })).toEqual({ page: 2 })
+		expect(configRegisteredBy(server).inputSchema.parse({ page: 2 })).toEqual({ page: 2 })
 	})
 
 	it('wraps the handler so a failed call reaches the client as an error response', async () => {
@@ -225,12 +230,7 @@ describe('registerTools annotations', () => {
 
 		register(server, [tool])
 
-		const [, config] = server.registerTool.mock.calls[0] as unknown as [
-			string,
-			{ annotations: unknown },
-		]
-
-		return config.annotations
+		return configRegisteredBy(server).annotations
 	}
 
 	it.each([
@@ -265,8 +265,8 @@ describe('registerTools annotations', () => {
 		})
 	})
 
-	// The type refuses both of these, so they arrive only through a cast or plain JavaScript; a
-	// hint contradicting the level would let a client run the tool without asking.
+	// The type refuses `readOnlyHint` outright, so it arrives only through a cast or plain
+	// JavaScript; a delete's `destructiveHint` type-checks and is overridden at registration.
 	it('keeps a write from claiming to be read-only', () => {
 		const tool = {
 			...levelledTool('update_ticket', 'write'),
