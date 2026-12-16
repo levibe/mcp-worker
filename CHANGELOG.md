@@ -9,8 +9,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 ### Changed
 
 - Sign-in cookies are renamed with the `__Host-` prefix, so a sibling host can't plant one. Sign-ins in progress at upgrade fail once, and approved clients see the approval dialog once more.
-- The approval dialog refuses to be framed.
-- A failed Google userinfo call answers a fixed message; Google's response text goes to the log only.
+- Every response from the sign-in routes refuses to be framed.
+- A failed Google userinfo call answers a fixed message. Failed Google calls log only the status (and the OAuth error code for the token exchange), not the response body.
 
 ## [0.4.1] - 2026-08-24
 

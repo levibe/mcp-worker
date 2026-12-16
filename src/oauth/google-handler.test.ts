@@ -147,6 +147,14 @@ beforeEach(() => {
 })
 
 describe('GET /callback', () => {
+	it('refuses framing on an error page too, not only the dialog', async () => {
+		const response = await callback({})
+
+		expect(response.status).toBe(400)
+		expect(response.headers.get('Content-Security-Policy')).toBe("frame-ancestors 'none'")
+		expect(response.headers.get('X-Frame-Options')).toBe('DENY')
+	})
+
 	describe('a state it cannot trust', () => {
 		beforeEach(() => {
 			// The base64 and JSON cases log their real reason. Silenced so a passing run stays
@@ -277,7 +285,7 @@ describe('GET /callback', () => {
 			const response = await callback({ state: validState, code: 'google-code' })
 
 			expect(response.status).toBe(500)
-			// Fixed, so Google's own text reaches the log and never the caller.
+			// Fixed, and Google's text reaches neither the caller nor the log: only the status is logged.
 			await expect(response.text()).resolves.toBe('Failed to fetch user info')
 			expect(console.warn).toHaveBeenCalledWith('Google userinfo answered 401')
 			expect(completeAuthorization).not.toHaveBeenCalled()

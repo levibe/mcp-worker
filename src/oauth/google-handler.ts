@@ -105,6 +105,14 @@ const parseAllowedEmails = (raw: string | undefined): string[] =>
 export const createGoogleHandler = (options: GoogleHandlerOptions) => {
 	const app = new Hono<{ Bindings: GoogleHandlerEnv }>()
 
+	// Every response from these routes refuses framing, not only the dialog: an error page framed
+	// under a decoy is a smaller target than the Approve button, but nothing here needs to be framed.
+	app.use('*', async (c, next) => {
+		await next()
+		c.res.headers.set('Content-Security-Policy', "frame-ancestors 'none'")
+		c.res.headers.set('X-Frame-Options', 'DENY')
+	})
+
 	/**
 	 * The requireAllowedEmails refusal, asked at every door: GET /authorize so a misconfigured
 	 * deployment refuses before anyone sees a dialog, POST /authorize so an approval submitted
