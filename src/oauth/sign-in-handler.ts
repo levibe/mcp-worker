@@ -207,6 +207,17 @@ export interface GrantProps<P> {
 	upstream: P
 }
 
+/**
+ * The envelope's shape, which is all this can check: `upstream` is the adapter's and opaque here.
+ * A reshape of the envelope itself would want a version field rather than a second shape test.
+ */
+export const isGrantProps = (props: unknown): props is GrantProps<unknown> =>
+	isRecord(props) &&
+	isRecord(props.user) &&
+	typeof props.user.id === 'string' &&
+	typeof props.user.label === 'string' &&
+	'upstream' in props
+
 export interface SignInHandlerOptions {
 	/** Shown on the approval dialog: the product identity, the one part of consent that is the
 	 *  app's rather than the mechanism's. */

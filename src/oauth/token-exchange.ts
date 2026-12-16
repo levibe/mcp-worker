@@ -3,19 +3,13 @@ import {
 	type TokenExchangeCallbackOptions,
 	type TokenExchangeCallbackResult,
 } from '@cloudflare/workers-oauth-provider'
-import { isRecord } from './narrow'
-import { type GrantProps, reasonFor, type SignInAdapter, SignInExpired } from './sign-in-handler'
-
-/**
- * The envelope's shape, which is all this can check: `upstream` is the adapter's and opaque here.
- * A reshape of the envelope itself would want a version field rather than a second shape test.
- */
-export const isGrantProps = (props: unknown): props is GrantProps<unknown> =>
-	isRecord(props) &&
-	isRecord(props.user) &&
-	typeof props.user.id === 'string' &&
-	typeof props.user.label === 'string' &&
-	'upstream' in props
+import {
+	type GrantProps,
+	isGrantProps,
+	reasonFor,
+	type SignInAdapter,
+	SignInExpired,
+} from './sign-in-handler'
 
 export interface TokenExchangeDeps<TEnv> {
 	/** The env of the request being answered, or undefined if none has been seen. */

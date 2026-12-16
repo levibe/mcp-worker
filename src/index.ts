@@ -7,10 +7,11 @@ import { createMcpHandler } from 'agents/mcp/server'
 import {
 	createSignInHandler,
 	type GrantProps,
+	isGrantProps,
 	type SignInAdapter,
 	type SignInSecrets,
 } from './oauth/sign-in-handler'
-import { createTokenExchange, isGrantProps } from './oauth/token-exchange'
+import { createTokenExchange } from './oauth/token-exchange'
 import type { ToolDefinition } from './registry/types'
 import { announceWithheldTools, registerAllTools } from './registry/tool-registry'
 import { resolveCeilings, type ResolvedCeilings } from './registry/tool-ceilings'
