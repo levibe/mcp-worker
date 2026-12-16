@@ -129,7 +129,8 @@ const ttlFor = (expiresAt: number) => Math.floor(expiresAt - Date.now() / 1000) 
 
 refresh: async ({ env, upstream, grant }) => {
 	// grant.type is 'authorization_code' for the first token after sign-in, 'refresh_token' after.
-	if (grant.type === 'authorization_code') {
+	// Reuse the token sign-in got only while what's left of it covers the 60-second minimum.
+	if (grant.type === 'authorization_code' && ttlFor(upstream.expiresAt) >= 60) {
 		return {
 			accessTokenUpstream: { accessToken: upstream.accessToken },
 			accessTokenTTL: ttlFor(upstream.expiresAt), // what is left of the token sign-in got
@@ -144,7 +145,7 @@ refresh: async ({ env, upstream, grant }) => {
 }
 ```
 
-`accessTokenUpstream` lets a tool hold the upstream access token while the upstream refresh token stays on the grant. Type the adapter as `SignInAdapter<Env, Grant, Token>` to say what an access token carries: `createClient` then receives `Token`, and `Grant` must satisfy `Token`, since a token issued without a split carries the grant's props. The third parameter defaults to the second, so an adapter that never splits needs no change. `accessTokenTTL` sets how long this exchange's MCP access token lives: keep it no longer than the upstream access token's remaining lifetime, with a margin, so a client refreshes before the token a tool holds expires. The upstream token is issued before the MCP one, so even its full lifetime is too long. Give whole seconds, at least 60: anything else is logged and corrected to the nearest value that is, rather than refused, so a rotation `refresh` already made isn't lost. Absent, `createMcpWorker`'s `accessTokenTTL` applies.
+`accessTokenUpstream` lets a tool hold the upstream access token while the upstream refresh token stays on the grant. Type the adapter as `SignInAdapter<Env, Grant, Token>` to say what an access token carries: `createClient` then receives `Token`, and `Grant` must satisfy `Token`, since a token issued without a split carries the grant's props. The third parameter defaults to the second, so an adapter that never splits needs no change. `accessTokenTTL` sets how long this exchange's MCP access token lives: keep it no longer than the upstream access token's remaining lifetime, with a margin, so a client refreshes before the token a tool holds expires. The upstream token is issued before the MCP one, so even its full lifetime is too long. Give whole seconds, at least 60: anything else is logged and corrected to the nearest value that is, rather than refused, so a rotation `refresh` already made isn't lost. Raising a short value to 60 can outlive the upstream token, so when too little is left, refresh upstream first, as the example does. Absent, `createMcpWorker`'s `accessTokenTTL` applies.
 
 Throw `SignInExpired` when the upstream session has ended: the grant is revoked and the client is told `invalid_grant`, which sends the user back through sign-in. Any other throw answers `temporarily_unavailable` and keeps the grant, so an upstream outage doesn't disconnect anyone. `googleSignIn` has no `refresh`; a periodic re-check of the Google account would go there.
 
