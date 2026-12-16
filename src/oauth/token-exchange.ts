@@ -9,6 +9,7 @@ import {
 	reasonFor,
 	type SignInAdapter,
 	SignInExpired,
+	type SignInRefreshResult,
 } from './sign-in-handler'
 
 /** The shortest access token the provider will issue, in seconds (its KV expiration floor). */
@@ -61,17 +62,18 @@ export const createTokenExchange =
 			})
 		}
 
-		const { refresh } = adapter
 		const { grantType } = options
-		if (!refresh || (grantType !== 'authorization_code' && grantType !== 'refresh_token')) {
+		if (!adapter.refresh || (grantType !== 'authorization_code' && grantType !== 'refresh_token')) {
 			return undefined
 		}
 
 		const env = deps.env()
 
-		let result: Awaited<ReturnType<typeof refresh>>
+		// Called as a method, the way the shell calls `gate` and `begin`, so an adapter written as a
+		// class keeps its `this`.
+		let result: SignInRefreshResult<P> | void
 		try {
-			result = await refresh({
+			result = await adapter.refresh({
 				env,
 				upstream: options.props.upstream as P,
 				grant: {

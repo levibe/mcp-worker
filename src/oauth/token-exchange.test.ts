@@ -212,6 +212,25 @@ describe('a per-exchange accessTokenTTL', () => {
 	})
 })
 
+describe('an adapter written as a class', () => {
+	it('keeps its this when refresh runs', async () => {
+		class Adapter implements SignInAdapter<Env, Upstream> {
+			readonly steps = []
+			private readonly next = { refreshToken: 'r2' }
+			begin() {
+				return { redirect: 'https://upstream.example.com' }
+			}
+			refresh() {
+				return { upstream: this.next }
+			}
+		}
+
+		await expect(exchangeFor(new Adapter())(options())).resolves.toMatchObject({
+			newProps: { user, upstream: { refreshToken: 'r2' } },
+		})
+	})
+})
+
 describe('a refresh that fails', () => {
 	it('revokes the grant and answers invalid_grant when the upstream session has ended', async () => {
 		vi.spyOn(console, 'warn').mockImplementation(() => {})
