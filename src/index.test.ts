@@ -501,19 +501,20 @@ describe('the server and handler options', () => {
 	})
 
 	it('drops an allowlist or auth context that reaches handlerOptions past its type', async () => {
+		const onerror = vi.fn()
 		createMcpWorker(
 			workerOptions({
 				handlerOptions: {
 					allowedOriginHostnames: '*',
 					authContext: { props: { user: 'someone else' } },
-					onerror: () => {},
+					onerror,
 				} as StubOptions['handlerOptions'],
 			}),
 		)
 
 		await fetchOnce()
 
-		expect(Object.keys(handlerOptionsGiven()).sort()).toEqual(['onerror', 'route'])
+		expect(handlerOptionsGiven()).toEqual({ onerror, route: '/mcp' })
 	})
 
 	it.each([0, -1, Number.NaN])('refuses a limit of %s when the worker is built', (limit) => {
