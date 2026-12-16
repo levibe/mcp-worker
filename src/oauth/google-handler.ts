@@ -3,6 +3,7 @@ import { type Context, Hono } from 'hono'
 import { getCookie } from 'hono/cookie'
 import { fetchUpstreamAuthToken, getUpstreamAuthorizeUrl, type Props } from './upstream'
 import { decodeBase64Json, encodeBase64Json } from './base64'
+import { NO_FRAMING_HEADERS } from './framing'
 import { isRecord } from './narrow'
 import {
 	clientIdAlreadyApproved,
@@ -30,8 +31,12 @@ const reasonFor = (error: unknown): string =>
  * `SameSite=Lax` rather than `Strict`, and that is required rather than a preference: the return
  * from Google is a top-level GET navigation from another site, which `Lax` permits and `Strict`
  * would drop — making every sign-in fail rather than only the forged ones.
+ *
+ * The `__Host-` prefix is what keeps the binding honest on a custom domain. Without it a sibling
+ * host could set this cookie with `Domain=` on the shared parent, pairing a nonce it chose with a
+ * state it minted, which is the injection the nonce exists to stop.
  */
-const STATE_NONCE_COOKIE = 'mcp-auth-nonce'
+const STATE_NONCE_COOKIE = '__Host-mcp-auth-nonce'
 
 /**
  * How long the browser has to finish at Google, in seconds.
@@ -100,6 +105,13 @@ const parseAllowedEmails = (raw: string | undefined): string[] =>
 
 export const createGoogleHandler = (options: GoogleHandlerOptions) => {
 	const app = new Hono<{ Bindings: GoogleHandlerEnv }>()
+
+	// Every response from these routes refuses framing, not only the dialog: an error page framed
+	// under a decoy is a smaller target than the Approve button, but nothing here needs to be framed.
+	app.use('*', async (c, next) => {
+		await next()
+		for (const [name, value] of Object.entries(NO_FRAMING_HEADERS)) c.res.headers.set(name, value)
+	})
 
 	/**
 	 * The requireAllowedEmails refusal, asked at every door: GET /authorize so a misconfigured
@@ -383,7 +395,9 @@ export const createGoogleHandler = (options: GoogleHandlerOptions) => {
 			},
 		})
 		if (!userResponse.ok) {
-			return c.text(`Failed to fetch user info: ${await userResponse.text()}`, 500)
+			// The status only: the body is upstream text about this sign-in, and the log outlives it.
+			console.warn(`Google userinfo answered ${userResponse.status}`)
+			return c.text('Failed to fetch user info', 500)
 		}
 
 		const {

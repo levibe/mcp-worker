@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## [Unreleased]
 
+### Changed
+
+- Sign-in cookies carry the `__Host-` prefix. Sign-ins in progress at upgrade fail once, and approved clients see the approval dialog once more.
+- Every response from the sign-in routes refuses to be framed.
+- `POST /authorize` refuses an approval whose `Origin` isn't the server's own.
+- Failed Google calls answer a fixed message and log the status instead of Google's response body.
+
 ## [0.4.1] - 2026-08-24
 
 ### Fixed
