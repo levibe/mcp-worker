@@ -36,7 +36,7 @@ export interface McpWorkerOptions<TEnv extends SignInSecrets, C, P> {
 	server: { name: string; version: string; description?: string }
 	toolCategories: Record<string, ToolDefinition<C>[]>
 	/**
-	 * How users sign in, e.g. `googleSignIn<Env>({ requireAllowedEmails: true })`. Required rather
+	 * How users sign in, e.g. `googleSignIn({ requireAllowedEmails: true })`. Required rather
 	 * than defaulting to Google: a default would have to carry Google's env constraint through
 	 * overloads, and the type errors those produce point nowhere near the cause. The factory infers
 	 * `TEnv` and the props type from here.
