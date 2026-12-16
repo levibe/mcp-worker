@@ -14,6 +14,26 @@ import {
 /** The shortest access token the provider will issue, in seconds (its KV expiration floor). */
 const MIN_ACCESS_TOKEN_TTL = 60
 
+/**
+ * An adapter's `accessTokenTTL` as the provider will take it: whole seconds, at least its floor.
+ *
+ * Corrected and logged rather than refused. By the time this runs, `refresh` may already have
+ * rotated the upstream session, and refusing the exchange would drop the rotated props with it,
+ * leaving the grant holding a refresh token the upstream has retired. A short token costs a
+ * client an early refresh; a refused one can cost the user their session. Left to the provider,
+ * a value under the floor answers invalid_request, blaming the client for the adapter's number.
+ */
+const usableTTL = (ttl: number | undefined): number | undefined => {
+	if (ttl === undefined || (Number.isInteger(ttl) && ttl >= MIN_ACCESS_TOKEN_TTL)) return ttl
+	const usable = Number.isFinite(ttl)
+		? Math.max(MIN_ACCESS_TOKEN_TTL, Math.floor(ttl))
+		: MIN_ACCESS_TOKEN_TTL
+	console.error(
+		`Sign-in refresh returned accessTokenTTL ${ttl}; it must be whole seconds, at least ${MIN_ACCESS_TOKEN_TTL}. Issuing ${usable}.`,
+	)
+	return usable
+}
+
 export interface TokenExchangeDeps<TEnv> {
 	/** The env of the request being answered. */
 	env: () => TEnv
@@ -85,22 +105,7 @@ export const createTokenExchange =
 		}
 
 		if (!result) return undefined
-		const { accessTokenTTL } = result
-		// The provider's own floor is 60 seconds, and below it the provider answers invalid_request,
-		// which blames the client for the adapter's number. A token that short also means the upstream
-		// one is nearly spent, and the adapter should have refreshed it rather than handed it on.
-		if (
-			accessTokenTTL !== undefined &&
-			(!Number.isInteger(accessTokenTTL) || accessTokenTTL < MIN_ACCESS_TOKEN_TTL)
-		) {
-			console.error(
-				`Sign-in refresh returned accessTokenTTL ${accessTokenTTL}; it must be whole seconds, at least ${MIN_ACCESS_TOKEN_TTL}`,
-			)
-			throw new OAuthError('server_error', {
-				description: 'Token issuance is unavailable',
-				statusCode: 500,
-			})
-		}
+		const accessTokenTTL = usableTTL(result.accessTokenTTL)
 		const envelope = (upstream: P | undefined): GrantProps<P> | undefined =>
 			upstream === undefined ? undefined : { user: options.props.user, upstream }
 		return {

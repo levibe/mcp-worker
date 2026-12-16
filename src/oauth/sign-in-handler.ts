@@ -191,8 +191,8 @@ export interface SignInRefreshResult<P> {
 	 * How long this exchange's MCP access token lives, in whole seconds, at least 60. Absent, the
 	 * worker's `accessTokenTTL` applies. Keep it no longer than what is left of the upstream access
 	 * token the MCP one carries, less a margin: the upstream token was issued first, so its full
-	 * lifetime would let the MCP token outlive it. A value under 60 or not whole answers
-	 * `server_error`.
+	 * lifetime would let the MCP token outlive it. A value that is not whole is floored, and one
+	 * under 60 (or not finite) is raised to 60, with an error logged either way.
 	 */
 	accessTokenTTL?: number
 }

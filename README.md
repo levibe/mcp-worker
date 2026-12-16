@@ -144,7 +144,7 @@ refresh: async ({ env, upstream, grant }) => {
 }
 ```
 
-`accessTokenUpstream` lets a tool hold the upstream access token while the upstream refresh token stays on the grant. `accessTokenTTL` sets how long this exchange's MCP access token lives: keep it no longer than the upstream access token's remaining lifetime, with a margin, so a client refreshes before the token a tool holds expires. The upstream token is issued before the MCP one, so even its full lifetime is too long. It must be whole seconds and at least 60, or the exchange answers `server_error`; absent, `createMcpWorker`'s `accessTokenTTL` applies.
+`accessTokenUpstream` lets a tool hold the upstream access token while the upstream refresh token stays on the grant. `accessTokenTTL` sets how long this exchange's MCP access token lives: keep it no longer than the upstream access token's remaining lifetime, with a margin, so a client refreshes before the token a tool holds expires. The upstream token is issued before the MCP one, so even its full lifetime is too long. Give whole seconds, at least 60: anything else is logged and corrected to the nearest value that is, rather than refused, so a rotation `refresh` already made isn't lost. Absent, `createMcpWorker`'s `accessTokenTTL` applies.
 
 Throw `SignInExpired` when the upstream session has ended: the grant is revoked and the client is told `invalid_grant`, which sends the user back through sign-in. Any other throw answers `temporarily_unavailable` and keeps the grant, so an upstream outage doesn't disconnect anyone. `googleSignIn` has no `refresh`; a periodic re-check of the Google account would go there.
 

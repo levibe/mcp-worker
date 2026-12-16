@@ -155,7 +155,7 @@ describe('an adapter with refresh', () => {
 
 // The upstream token is issued before the MCP one, so only the adapter knows how long the MCP token
 // may live without outliving it. These pin that its number reaches the provider untouched, and that
-// one the provider would refuse as the client's fault is refused here as the server's.
+// one the provider would refuse is corrected here instead.
 describe('a per-exchange accessTokenTTL', () => {
 	it('reaches the provider for this exchange', async () => {
 		const result = await exchangeFor(
@@ -185,22 +185,29 @@ describe('a per-exchange accessTokenTTL', () => {
 		expect(result?.accessTokenTTL).toBeUndefined()
 	})
 
+	// Corrected rather than refused: refresh may already have rotated the upstream session, and a
+	// refusal would drop the rotated props, leaving the grant with a refresh token that is retired.
 	it.each([
-		['under the provider floor', 59],
-		['zero', 0],
-		['negative', -1],
-		['fractional', 1_800.5],
-		['not a number', Number.NaN],
-		['infinite', Number.POSITIVE_INFINITY],
-	])('is refused as server_error when %s', async (_label, accessTokenTTL) => {
+		['under the provider floor', 59, 60],
+		['zero', 0, 60],
+		['negative', -1, 60],
+		['fractional', 1_800.5, 1_800],
+		['fractional under the floor', 59.9, 60],
+		['not a number', Number.NaN, 60],
+		['infinite', Number.POSITIVE_INFINITY, 60],
+	])('is corrected and logged when %s, keeping the rotation', async (_label, given, issued) => {
 		const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
 
-		const error = await refusal(exchangeFor(adapter(() => ({ accessTokenTTL })))(options()))
+		const result = await exchangeFor(
+			adapter(() => ({ upstream: { refreshToken: 'r2' }, accessTokenTTL: given })),
+		)(options())
 
-		expect(error.code).toBe('server_error')
-		expect(error.statusCode).toBe(500)
+		expect(result).toEqual({
+			newProps: { user, upstream: { refreshToken: 'r2' } },
+			accessTokenTTL: issued,
+		})
 		expect(logged).toHaveBeenCalledWith(
-			`Sign-in refresh returned accessTokenTTL ${accessTokenTTL}; it must be whole seconds, at least 60`,
+			`Sign-in refresh returned accessTokenTTL ${given}; it must be whole seconds, at least 60. Issuing ${issued}.`,
 		)
 	})
 })
