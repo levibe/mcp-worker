@@ -90,7 +90,7 @@ No type arguments: the factory infers the env from `signIn` and your own functio
 
 The factory owns two invariants that fail silently under local testing and loudly under load: the `McpServer` and the client are rebuilt for every request, and the withheld-tools announcement runs once per isolate from inside `fetch`. Do not reconstruct this wiring by hand to save a dependency; the doc comment on `createMcpWorker` explains what goes wrong.
 
-Defaults a deployment can override, each documented on `McpWorkerOptions`: `route` (`/mcp`, or an array to mount the endpoint on several paths at once — `['/mcp', '/']` also answers at a bare subdomain root, though the bare root works only for clients you drive yourself and not for Claude's hosted connector, which needs the `/mcp` URL; the doc comment on `route` explains why), `refreshTokenTTL` (90 days; a risk-posture decision, so state your own number when your deployment has its own argument), `clientRegistrationTTL` (400 days), `accessTokenTTL` (the OAuth provider library's default; match it to the upstream's access-token lifetime when `refresh` mints upstream tokens), `cacheHints` (five minutes on `tools/list`), and `allowedOriginHostnames` (widen browser origins one hostname at a time, never with a wildcard). `googleSignIn` takes `requireAllowedEmails` (off; when true, a blank or unset `ALLOWED_EMAILS` refuses every sign-in instead of admitting anyone — state it on a deployment whose tools are not for strangers).
+Defaults a deployment can override, each documented on `McpWorkerOptions`: `route` (`/mcp`, or an array to mount the endpoint on several paths at once: `['/mcp', '/']` also answers at a bare subdomain root, though the bare root works only for clients you drive yourself and not for Claude's hosted connector, which needs the `/mcp` URL; the doc comment on `route` explains why), `refreshTokenTTL` (90 days; a risk-posture decision, so state your own number when your deployment has its own argument), `clientRegistrationTTL` (400 days), `accessTokenTTL` (the OAuth provider library's default of one hour; when `refresh` hands tools an upstream access token, return a per-exchange `accessTokenTTL` from `refresh` instead, as "Refresh" below describes), `cacheHints` (five minutes on `tools/list`), and `allowedOriginHostnames` (widen browser origins one hostname at a time, never with a wildcard). `googleSignIn` takes `requireAllowedEmails` (off; when true, a blank or unset `ALLOWED_EMAILS` refuses every sign-in instead of admitting anyone; state it on a deployment whose tools are not for strangers).
 
 ## Sign-in
 
@@ -124,20 +124,27 @@ Every grant's props are an envelope, `{ user: { id, label }, upstream }`, where 
 An adapter that holds an upstream session per grant adds `refresh`, which runs whenever a client exchanges a code or a refresh token at `/token`:
 
 ```ts
+// Seconds left on an upstream access token, less a margin for clock skew and the request in flight.
+const ttlFor = (expiresAt: number) => Math.floor(expiresAt - Date.now() / 1000) - 300
+
 refresh: async ({ env, upstream, grant }) => {
 	// grant.type is 'authorization_code' for the first token after sign-in, 'refresh_token' after.
 	if (grant.type === 'authorization_code') {
-		return { accessTokenUpstream: { accessToken: upstream.accessToken } }
+		return {
+			accessTokenUpstream: { accessToken: upstream.accessToken },
+			accessTokenTTL: ttlFor(upstream.expiresAt), // what is left of the token sign-in got
+		}
 	}
 	const session = await refreshUpstream(env, upstream.refreshToken) // throw SignInExpired if it's gone
 	return {
 		upstream: session, // the grant's props from now on, e.g. a rotated refresh token
 		accessTokenUpstream: { accessToken: session.accessToken }, // only this access token's
+		accessTokenTTL: ttlFor(session.expiresAt),
 	}
 }
 ```
 
-`accessTokenUpstream` lets a tool hold the upstream access token while the upstream refresh token stays on the grant. Set `accessTokenTTL` on `createMcpWorker` to the upstream access token's lifetime, so a client refreshes before the token a tool holds expires.
+`accessTokenUpstream` lets a tool hold the upstream access token while the upstream refresh token stays on the grant. `accessTokenTTL` sets how long this exchange's MCP access token lives: keep it no longer than the upstream access token's remaining lifetime, with a margin, so a client refreshes before the token a tool holds expires. The upstream token is issued before the MCP one, so even its full lifetime is too long. It must be whole seconds and at least 60, or the exchange answers `server_error`; absent, `createMcpWorker`'s `accessTokenTTL` applies.
 
 Throw `SignInExpired` when the upstream session has ended: the grant is revoked and the client is told `invalid_grant`, which sends the user back through sign-in. Any other throw answers `temporarily_unavailable` and keeps the grant, so an upstream outage doesn't disconnect anyone. `googleSignIn` has no `refresh`; a periodic re-check of the Google account would go there.
 
