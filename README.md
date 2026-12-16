@@ -218,6 +218,14 @@ Handlers return the client's result and pass a worded confirmation as the final 
 
 Everything whose types or instances cross the package boundary is a peer, never a dependency: zod, `@modelcontextprotocol/server`, and optionally `agents`, `hono`, and `@cloudflare/workers-oauth-provider`. zod is the load-bearing one. `ZodRawShape` crosses in `ToolDefinition.schema`, and two zod instances break `instanceof` and inference in ways that surface far from the cause. After installing, `pnpm why zod` should find exactly one version.
 
+`@modelcontextprotocol/server` must be 2.3.0 or later, the first release with `maxToolInputElements`. `agents` pins its own server peer to one exact version, 2.0.0 throughout 0.20.x, so pnpm reports an unmet peer for any other. Allow the version you install in `pnpm-workspace.yaml`:
+
+```yaml
+peerDependencyRules:
+  allowedVersions:
+    'agents>@modelcontextprotocol/server': '2.5.0'
+```
+
 The same hazard is why `pnpm link` must not be used to verify this package against a consumer: a linked package resolves imports through its own `node_modules`, which holds its devDependency copy of zod, so a linked run executes the exact two-instance topology the peer strategy exists to prevent. Verify with `pnpm pack` and a tarball install instead. Linking stays useful only for type-checking during the inner loop.
 
 ## Invariants the code holds
