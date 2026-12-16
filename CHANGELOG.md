@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-16
+
 ### Added
 
 - `serverOptions` and `handlerOptions` on `createMcpWorker`, passed to `McpServer` and `createMcpHandler`. See the README's "Server and handler options" section.
@@ -18,7 +20,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ### Fixed
 
-- RFC 9728 protected-resource metadata is served only for the routes the worker mounts; every other path under `/.well-known/oauth-protected-resource`, the path-less document included, answers 404. A deployment that mounts `/` still gets the path-less document.
+- Protected-resource metadata is served only for the routes the worker mounts; every other path under `/.well-known/oauth-protected-resource`, the path-less one included, answers 404. Mounting `/` keeps the path-less document.
 
 ## [0.5.0] - 2026-12-15
 
