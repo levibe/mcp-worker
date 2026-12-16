@@ -141,6 +141,8 @@ refresh: async ({ env, upstream, grant }) => {
 
 Throw `SignInExpired` when the upstream session has ended: the grant is revoked and the client is told `invalid_grant`, which sends the user back through sign-in. Any other throw answers `temporarily_unavailable` and keeps the grant, so an upstream outage doesn't disconnect anyone. `googleSignIn` has no `refresh`; a periodic re-check of the Google account would go there.
 
+Two exchanges for one grant can run at once (a client retrying a refresh it thinks failed), so `refresh` may see the same upstream refresh token twice. An upstream that rotates refresh tokens has to tolerate that, or the second call ends the session.
+
 ## The companion env.d.ts
 
 `wrangler types` generates an `Env` with bindings and plain vars only. Secrets set through the dashboard or `wrangler secret put` never appear in it, so on day one `createMcpWorker` fails to fit your `Env` to the secrets `signIn` reads, with an error that reads like a broken package rather than a missing field. Hand-maintain a companion `env.d.ts` that merges the secret contract into the generated interface. The shell needs `COOKIE_ENCRYPTION_KEY`; `googleSignIn` adds the Google ones:
