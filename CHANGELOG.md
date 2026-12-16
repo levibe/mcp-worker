@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## [Unreleased]
 
+### Added
+
+- Registered tools carry MCP annotations: `readOnlyHint` from the tool's level, `destructiveHint: true` on a `delete`, and any other hints from an optional `annotations` on the definition. See the README's "Tool annotations" section.
+
 ## [0.5.0] - 2026-12-15
 
 ### Added

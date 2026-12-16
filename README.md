@@ -92,6 +92,30 @@ The factory owns two invariants that fail silently under local testing and loudl
 
 Defaults a deployment can override, each documented on `McpWorkerOptions`: `route` (`/mcp`, or an array to mount the endpoint on several paths at once: `['/mcp', '/']` also answers at a bare subdomain root, though the bare root works only for clients you drive yourself and not for Claude's hosted connector, which needs the `/mcp` URL; the doc comment on `route` explains why), `refreshTokenTTL` (90 days; a risk-posture decision, so state your own number when your deployment has its own argument), `clientRegistrationTTL` (400 days), `accessTokenTTL` (the OAuth provider library's default of one hour; when `refresh` hands tools an upstream access token, return a per-exchange `accessTokenTTL` from `refresh` instead, as "Refresh" below describes), `cacheHints` (five minutes on `tools/list`), and `allowedOriginHostnames` (widen browser origins one hostname at a time, never with a wildcard). `googleSignIn` takes `requireAllowedEmails` (off; when true, a blank or unset `ALLOWED_EMAILS` refuses every sign-in instead of admitting anyone; state it on a deployment whose tools are not for strangers).
 
+## Tool annotations
+
+Every registered tool carries MCP annotations, the hints a client reads when deciding whether to ask the user before a call. Registration derives the ones a tool's level settles:
+
+| Level            | Derived                                        |
+| ---------------- | ---------------------------------------------- |
+| `read`           | `readOnlyHint: true`                           |
+| `stage`, `write` | `readOnlyHint: false`                          |
+| `delete`         | `readOnlyHint: false`, `destructiveHint: true` |
+
+State the rest (`title`, `idempotentHint`, `openWorldHint`, and `destructiveHint` on a `stage` or `write`) as `annotations` on the definition. A hint left unset takes the MCP spec's default, so a `stage` or `write` tool counts as destructive unless it says otherwise. To give every write of a deployment the same hints, set them where you bind the factory:
+
+```ts
+const bind = toolFactory<MyClient>()
+
+// This API's writes only ever add; none overwrites or removes anything.
+export const createTool: typeof bind = (...args) => {
+	const tool = bind(...args)
+	return tool.level === 'read' ? tool : { ...tool, annotations: { destructiveHint: false } }
+}
+```
+
+The level wins where the two disagree. `readOnlyHint` isn't accepted on a definition, and a `delete` stays destructive whatever it states, because a write marked read-only or a delete marked additive is one a client may run without asking.
+
 ## Sign-in
 
 `signIn` is required. `googleSignIn` signs users in through Google; a deployment whose users sign in to their own account on another upstream writes its own adapter:
