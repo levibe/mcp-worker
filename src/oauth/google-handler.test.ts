@@ -54,7 +54,7 @@ const authRequest: AuthRequest = {
  * generation asserts the two agree rather than pinning a value.
  */
 const NONCE = 'test-nonce-3f2a'
-const NONCE_COOKIE = `mcp-auth-nonce=${NONCE}`
+const NONCE_COOKIE = `__Host-mcp-auth-nonce=${NONCE}`
 
 /** The state exactly as redirectToGoogle mints it, nonce included. */
 const validState = btoa(JSON.stringify({ ...authRequest, nonce: NONCE }))
@@ -249,7 +249,7 @@ describe('GET /callback', () => {
 		// something bad. Here the caller sent nothing wrong at all — Google refused us — so the
 		// status reports the dependency instead of blaming the request.
 		it('answers 500 when the token exchange fails', async () => {
-			vi.spyOn(console, 'log').mockImplementation(() => {})
+			vi.spyOn(console, 'warn').mockImplementation(() => {})
 			tokenResponse = () => new Response('invalid_grant', { status: 400 })
 
 			const response = await callback({ state: validState, code: 'google-code' })
@@ -269,12 +269,15 @@ describe('GET /callback', () => {
 		})
 
 		it('answers 500 when the user info request fails', async () => {
+			vi.spyOn(console, 'warn').mockImplementation(() => {})
 			userinfoResponse = () => new Response('token expired', { status: 401 })
 
 			const response = await callback({ state: validState, code: 'google-code' })
 
 			expect(response.status).toBe(500)
-			await expect(response.text()).resolves.toContain('Failed to fetch user info')
+			// Fixed, so Google's own text reaches the log and never the caller.
+			await expect(response.text()).resolves.toBe('Failed to fetch user info')
+			expect(console.warn).toHaveBeenCalledWith('Google userinfo answered 401:', 'token expired')
 			expect(completeAuthorization).not.toHaveBeenCalled()
 		})
 	})
@@ -779,7 +782,7 @@ describe('GET /callback', () => {
 			const response = await callback(
 				{ state: validState, code: 'google-code' },
 				testEnv(),
-				'mcp-auth-nonce=a-different-browser',
+				'__Host-mcp-auth-nonce=a-different-browser',
 			)
 
 			expect(response.status).toBe(400)
@@ -1045,7 +1048,7 @@ describe('/authorize', () => {
 			const cookies = response.headers.getSetCookie()
 			expect(cookies).toContain('mcp_approved_clients=signed; Path=/')
 			expect(cookies).toHaveLength(2)
-			expect(cookies.some((cookie) => cookie.startsWith('mcp-auth-nonce='))).toBe(true)
+			expect(cookies.some((cookie) => cookie.startsWith('__Host-mcp-auth-nonce='))).toBe(true)
 		})
 	})
 
@@ -1081,11 +1084,11 @@ describe('/authorize', () => {
 			const state = JSON.parse(atob(googleUrl(response).searchParams.get('state')!))
 			const cookie = response.headers
 				.getSetCookie()
-				.find((value) => value.startsWith('mcp-auth-nonce='))!
+				.find((value) => value.startsWith('__Host-mcp-auth-nonce='))!
 
 			expect(typeof state.nonce).toBe('string')
 			expect(state.nonce).not.toHaveLength(0)
-			expect(cookie).toContain(`mcp-auth-nonce=${state.nonce};`)
+			expect(cookie).toContain(`__Host-mcp-auth-nonce=${state.nonce};`)
 			expect(cookie).toContain('HttpOnly')
 			expect(cookie).toContain('Secure')
 			// Lax rather than Strict, because the return from Google is a cross-site top-level

@@ -7,7 +7,7 @@ import {
 	renderApprovalDialog,
 } from './workers-oauth-utils'
 
-const COOKIE_NAME = 'mcp-approved-clients'
+const COOKIE_NAME = '__Host-mcp-approved-clients'
 const SECRET = 'test-cookie-secret'
 
 /**
@@ -146,6 +146,19 @@ describe('clientIdAlreadyApproved', () => {
 // under workers-oauth-provider 0.0.5, which checked only that these were strings, and records
 // written then have no TTL and are read back unvalidated — so the check has to be here at
 // render time, not only at registration.
+describe('renderApprovalDialog framing', () => {
+	it('refuses to be framed', () => {
+		const response = renderApprovalDialog(new Request('https://mcp.example.com/authorize'), {
+			client: { clientId: 'test-client' } as ClientInfo,
+			server: { name: 'Test Server' },
+			state: { oauthReqInfo: { clientId: 'test-client' } },
+		})
+
+		expect(response.headers.get('Content-Security-Policy')).toBe("frame-ancestors 'none'")
+		expect(response.headers.get('X-Frame-Options')).toBe('DENY')
+	})
+})
+
 describe('renderApprovalDialog link schemes', () => {
 	const dangerous = [
 		['a javascript: URL', 'javascript:alert(document.cookie)'],

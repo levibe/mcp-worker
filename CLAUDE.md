@@ -34,7 +34,7 @@ The level is a required argument of the bound tool factory with no default, beca
 
 ## A cookie is what binds the OAuth state, and a signature would not
 
-`redirectToGoogle` mints a random nonce, puts it in the `state` Google hands back and sets it as an `HttpOnly; Secure; SameSite=Lax` cookie, and `/callback` refuses anything where the two disagree. That is what stops an authorization-code injection: an attacker starts a flow of their own and hands the victim the resulting callback URL, and without this the victim's client session ends up bound to the attacker's Google identity.
+`redirectToGoogle` mints a random nonce, puts it in the `state` Google hands back and sets it as an `HttpOnly; Secure; SameSite=Lax` cookie named with the `__Host-` prefix, and `/callback` refuses anything where the two disagree. That is what stops an authorization-code injection: an attacker starts a flow of their own and hands the victim the resulting callback URL, and without this the victim's client session ends up bound to the attacker's Google identity.
 
 The trap is thinking an HMAC would do instead — `signData` is right there in `src/oauth/workers-oauth-utils.ts`, so the shortcut is available. Signing proves the state is one we minted, and the attacker's state **is** one we minted, obtained by starting a flow themselves. What an attacker cannot do is set a cookie on somebody else's browser, so the cookie is the control.
 
@@ -42,6 +42,7 @@ Three details each fail in a way that looks like something else:
 
 - `SameSite=Lax` is required rather than chosen. The return from Google is a cross-site top-level navigation, which `Lax` permits and `Strict` drops — so `Strict` would refuse every sign-in rather than only the forged ones.
 - The `Set-Cookie` has to go on a `Headers` and be `append`ed. `POST /authorize` already carries the approval cookie, and a second `Set-Cookie` key on a plain object literal replaces it rather than accompanying it, so the approval is silently discarded and nothing about the redirect looks wrong.
+- The `__Host-` prefix is part of the control, not decoration. Without it a sibling host on the same parent domain can set the cookie with `Domain=`, pairing a nonce it chose with a state it minted, and the comparison passes. The approved-clients cookie carries the prefix for the same reason.
 - A missing cookie is fatal, and that is the deliberate cost. The alternative is a check that is decorative, since the attack's ordinary shape is a browser presenting no cookie at all.
 
 `/callback` cannot restart the flow to soften that: restarting means calling `redirectToGoogle` directly, and `GET /authorize` only reaches that after the approval gate — so a restart skips consent and inverts the attack rather than fixing it.

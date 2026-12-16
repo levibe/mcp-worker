@@ -10,7 +10,9 @@ import type { ClientInfo } from '@cloudflare/workers-oauth-provider' // Adjust p
 import { decodeBase64Json, decodeBase64Utf8, encodeBase64Json, encodeBase64Utf8 } from './base64'
 import { isRecord } from './narrow'
 
-const COOKIE_NAME = 'mcp-approved-clients'
+// `__Host-` makes the browser refuse this cookie unless it is Secure, Path=/ and carries no
+// Domain, so a sibling host under the same registrable domain cannot plant one of its own.
+const COOKIE_NAME = '__Host-mcp-approved-clients'
 const ONE_YEAR_IN_SECONDS = 31536000
 
 // --- Helper Functions ---
@@ -561,9 +563,14 @@ export function renderApprovalDialog(request: Request, options: ApprovalDialogOp
     </html>
   `
 
+	// The page refuses to be framed. A framed dialog is the clickjacking shape: the Approve button
+	// under someone else's decoy. Lax cookies not being stored in a cross-site frame happens to
+	// stop it today, and that is a property of the cookie rather than of the page.
 	return new Response(htmlContent, {
 		headers: {
+			'Content-Security-Policy': "frame-ancestors 'none'",
 			'Content-Type': 'text/html; charset=utf-8',
+			'X-Frame-Options': 'DENY',
 		},
 	})
 }

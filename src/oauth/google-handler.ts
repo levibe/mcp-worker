@@ -30,8 +30,12 @@ const reasonFor = (error: unknown): string =>
  * `SameSite=Lax` rather than `Strict`, and that is required rather than a preference: the return
  * from Google is a top-level GET navigation from another site, which `Lax` permits and `Strict`
  * would drop — making every sign-in fail rather than only the forged ones.
+ *
+ * The `__Host-` prefix is what keeps the binding honest on a custom domain. Without it a sibling
+ * host could set this cookie with `Domain=` on the shared parent, pairing a nonce it chose with a
+ * state it minted, which is the injection the nonce exists to stop.
  */
-const STATE_NONCE_COOKIE = 'mcp-auth-nonce'
+const STATE_NONCE_COOKIE = '__Host-mcp-auth-nonce'
 
 /**
  * How long the browser has to finish at Google, in seconds.
@@ -383,7 +387,8 @@ export const createGoogleHandler = (options: GoogleHandlerOptions) => {
 			},
 		})
 		if (!userResponse.ok) {
-			return c.text(`Failed to fetch user info: ${await userResponse.text()}`, 500)
+			console.warn(`Google userinfo answered ${userResponse.status}:`, await userResponse.text())
+			return c.text('Failed to fetch user info', 500)
 		}
 
 		const {

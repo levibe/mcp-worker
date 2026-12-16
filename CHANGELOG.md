@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## [Unreleased]
 
+### Changed
+
+- Sign-in cookies are renamed with the `__Host-` prefix, so a sibling host can't plant one. Sign-ins in progress at upgrade fail once, and approved clients see the approval dialog once more.
+- The approval dialog refuses to be framed.
+- A failed Google userinfo call answers a fixed message; Google's response text goes to the log only.
+
 ## [0.4.1] - 2026-08-24
 
 ### Fixed
