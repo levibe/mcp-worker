@@ -353,12 +353,12 @@ export const createSignInHandler = <TEnv extends SignInSecrets, P>(
 			oauthReqInfo = await c.env.OAUTH_PROVIDER.parseAuthRequest(c.req.raw)
 		} catch (error) {
 			console.warn('parseAuthRequest rejected the request:', reasonFor(error))
-			return c.text('Invalid authorization request', 400)
+			return text('Invalid authorization request', 400)
 		}
 
 		const { clientId } = oauthReqInfo
 		if (!clientId) {
-			return c.text('Invalid request', 400)
+			return text('Invalid request', 400)
 		}
 
 		if (await clientIdAlreadyApproved(c.req.raw, clientId, c.env.COOKIE_ENCRYPTION_KEY)) {
@@ -396,12 +396,12 @@ export const createSignInHandler = <TEnv extends SignInSecrets, P>(
 			approval = await parseRedirectApproval(c.req.raw, c.env.COOKIE_ENCRYPTION_KEY)
 		} catch (error) {
 			console.warn('parseRedirectApproval rejected the request:', reasonFor(error))
-			return c.text('Invalid request', 400)
+			return text('Invalid request', 400)
 		}
 
 		const { state, headers } = approval
 		if (!isRecord(state.oauthReqInfo)) {
-			return c.text('Invalid request', 400)
+			return text('Invalid request', 400)
 		}
 
 		// The approval cookie rides on this redirect alongside the flow cookie, which is the whole
