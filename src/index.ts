@@ -75,10 +75,11 @@ export interface McpWorkerOptions<TEnv extends SignInSecrets, C, P> {
 	 */
 	refreshTokenTTL?: number
 	/**
-	 * How long an MCP access token lives, in seconds. The provider library's default unless set.
-	 * When the adapter's `refresh` mints upstream access tokens, match this to the upstream's
-	 * lifetime, so a client refreshes (and the adapter re-mints) before the upstream token a tool
-	 * holds has expired.
+	 * How long an MCP access token lives, in seconds, unless the adapter's `refresh` returns its own
+	 * `accessTokenTTL` for that exchange. The provider library's default (one hour) unless set. An
+	 * adapter whose tokens carry an upstream access token should return the per-exchange value
+	 * rather than lean on this: the upstream token is issued before the MCP one, so a fixed number
+	 * equal to the upstream's lifetime lets the MCP token outlive it.
 	 */
 	accessTokenTTL?: number
 	/**

@@ -153,6 +153,58 @@ describe('an adapter with refresh', () => {
 	})
 })
 
+// The upstream token is issued before the MCP one, so only the adapter knows how long the MCP token
+// may live without outliving it. These pin that its number reaches the provider untouched, and that
+// one the provider would refuse as the client's fault is refused here as the server's.
+describe('a per-exchange accessTokenTTL', () => {
+	it('reaches the provider for this exchange', async () => {
+		const result = await exchangeFor(
+			adapter(() => ({
+				accessTokenUpstream: { refreshToken: '', accessToken: 'a2' },
+				accessTokenTTL: 1_500,
+			})),
+		)(options({ grantType: 'authorization_code' as never }))
+
+		expect(result).toEqual({
+			accessTokenProps: { user, upstream: { refreshToken: '', accessToken: 'a2' } },
+			accessTokenTTL: 1_500,
+		})
+	})
+
+	it('can come without any props', async () => {
+		const result = await exchangeFor(adapter(() => ({ accessTokenTTL: 60 })))(options())
+
+		expect(result).toEqual({ accessTokenTTL: 60 })
+	})
+
+	it('leaves the worker default in place when the result has none', async () => {
+		const result = await exchangeFor(adapter(() => ({ upstream: { refreshToken: 'r2' } })))(
+			options(),
+		)
+
+		expect(result?.accessTokenTTL).toBeUndefined()
+	})
+
+	it.each([
+		['under the provider floor', 59],
+		['zero', 0],
+		['negative', -1],
+		['fractional', 1_800.5],
+		['not a number', Number.NaN],
+		['infinite', Number.POSITIVE_INFINITY],
+	])('is refused as server_error when %s', async (_label, accessTokenTTL) => {
+		const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
+
+		const error = await refusal(exchangeFor(adapter(() => ({ accessTokenTTL })))(options()))
+
+		expect(error.code).toBe('server_error')
+		expect(error.statusCode).toBe(500)
+		expect(logged).toHaveBeenCalledWith(
+			`Sign-in refresh returned accessTokenTTL ${accessTokenTTL}; it must be whole seconds, at least 60`,
+		)
+	})
+})
+
 describe('a refresh that fails', () => {
 	it('revokes the grant and answers invalid_grant when the upstream session has ended', async () => {
 		vi.spyOn(console, 'warn').mockImplementation(() => {})

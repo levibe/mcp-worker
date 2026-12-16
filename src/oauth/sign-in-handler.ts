@@ -187,6 +187,14 @@ export interface SignInRefreshInput<TEnv, P> {
 export interface SignInRefreshResult<P> {
 	upstream?: P
 	accessTokenUpstream?: P
+	/**
+	 * How long this exchange's MCP access token lives, in whole seconds, at least 60. Absent, the
+	 * worker's `accessTokenTTL` applies. Keep it no longer than what is left of the upstream access
+	 * token the MCP one carries, less a margin: the upstream token was issued first, so its full
+	 * lifetime would let the MCP token outlive it. A value under 60 or not whole answers
+	 * `server_error`.
+	 */
+	accessTokenTTL?: number
 }
 
 /** Thrown from an adapter's `refresh` when the upstream session is gone for good. */

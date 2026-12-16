@@ -216,6 +216,22 @@ describe('the provider config', () => {
 			})
 		})
 
+		it("hands the provider a refresh's own accessTokenTTL over the worker's", async () => {
+			providerMock.prototype.fetch = vi.fn(async () => new Response(null))
+			const worker = createMcpWorker(
+				workerOptions({
+					accessTokenTTL: 3_600,
+					signIn: { ...googleSignIn(), refresh: () => ({ accessTokenTTL: 900 }) } as never,
+				}),
+			)
+			const exchange = providerConfig().tokenExchangeCallback as (o: unknown) => Promise<unknown>
+
+			await worker.fetch(new Request('http://localhost/token'), env, {} as ExecutionContext)
+
+			expect(providerConfig().accessTokenTTL).toBe(3_600)
+			await expect(exchange(grantOptions)).resolves.toMatchObject({ accessTokenTTL: 900 })
+		})
+
 		it('refuses a refresh with server_error before any request has recorded one', async () => {
 			vi.spyOn(console, 'error').mockImplementation(() => {})
 			const refresh = vi.fn()
