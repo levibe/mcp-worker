@@ -3,7 +3,7 @@ import OAuthProvider, {
 	OAuthError,
 	type OAuthProviderOptions,
 } from '@cloudflare/workers-oauth-provider'
-import { McpServer, type McpServerOptions, type ServerOptions } from '@modelcontextprotocol/server'
+import { McpServer, type McpServerOptions } from '@modelcontextprotocol/server'
 import { createMcpHandler, type CreateMcpHandlerOptions } from 'agents/mcp/server'
 import {
 	createSignInHandler,
@@ -120,7 +120,7 @@ export interface McpWorkerOptions<TEnv extends SignInSecrets, C, P extends A, A 
 	 * tool we have removed" before raising it. `private` because the only benefit available
 	 * is a client not re-fetching its own list.
 	 */
-	cacheHints?: ServerOptions['cacheHints']
+	cacheHints?: McpServerOptions['cacheHints']
 	/**
 	 * Four hundred days, and it exists only to stay out of the way of the grant. A grant is
 	 * swept once the client it was issued against is gone, and this TTL is stamped at
@@ -139,27 +139,26 @@ export interface McpWorkerOptions<TEnv extends SignInSecrets, C, P extends A, A 
 	 */
 	clientRegistrationTTL?: number
 	/**
-	 * Passed to `new McpServer(...)` alongside the server info, e.g. `instructions`, `logger` or
-	 * `maxToolInputElements`. `cacheHints` is set through its own option above, so it isn't
-	 * accepted here.
+	 * Passed to `new McpServer(...)` alongside the server info, e.g. `instructions` or `logger`.
+	 * `cacheHints` has its own option above.
 	 *
-	 * `maxToolInputElements` defaults to 10,000 rather than the SDK's unlimited
-	 * (GHSA-46jr-4wx8-v453): validation allocates for every array element and object member it
-	 * refuses, roughly 600 bytes each, so an unlimited count lets one request well inside the 4 MiB
-	 * body limit spend a Worker's whole 128 MB. 10,000 caps that at a few megabytes, and sits far
-	 * above any argument list a tool asks a model to write. A call over it answers `isError` without
-	 * the tool running. Raise it if a tool takes bulk input; `Infinity` turns it off.
+	 * `maxToolInputElements` defaults to 10,000 where the SDK leaves it unlimited
+	 * (GHSA-46jr-4wx8-v453). Validation allocates for every array element and object member it
+	 * refuses, about 600 bytes each when measured, so with no limit one request well inside the 4 MiB
+	 * body limit can spend a Worker's 128 MB. 10,000 holds that to a few megabytes and is far above
+	 * any argument list a model writes for a tool. Raise it for a tool that takes bulk input;
+	 * `Infinity` turns it off.
 	 */
 	serverOptions?: Omit<McpServerOptions, 'cacheHints'>
 	/**
 	 * Passed to `createMcpHandler`, e.g. `maxRequestBodySize` or `onerror`. The route and the origin
-	 * allowlist are set through their own options above, and the auth context is always the grant's
-	 * props, so none of the three is accepted here.
+	 * allowlist have their own options above (the allowlist's type there refuses a wildcard), and the
+	 * auth context is always the grant's props.
 	 *
-	 * `maxRequestBodySize` reaches only requests on MCP revision 2026-07-28. `agents` (0.20 through
-	 * 0.37 at least) serves 2025-era requests through a compatibility lane of its own that reads the
-	 * body under the SDK's 4 MiB default whatever this says; `legacy: 'reject'` closes that lane, and
-	 * refuses 2025-era clients with it. `maxToolInputElements` sits on the server, so it covers both.
+	 * `maxRequestBodySize` reaches only requests on MCP revision 2026-07-28: `agents` answers
+	 * 2025-era requests through a compatibility lane of its own that reads up to the SDK's 4 MiB
+	 * default whatever this says. `legacy: 'reject'` closes that lane, refusing 2025-era clients.
+	 * `maxToolInputElements` sits on the server, so it covers both.
 	 */
 	handlerOptions?: Omit<CreateMcpHandlerOptions, 'allowedOriginHostnames' | 'authContext' | 'route'>
 }

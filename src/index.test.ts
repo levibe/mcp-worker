@@ -8,7 +8,7 @@
 
 import { beforeEach, describe, expect, expectTypeOf, it, vi } from 'vitest'
 import OAuthProvider, { getOAuthApi } from '@cloudflare/workers-oauth-provider'
-import { InMemoryTransport, McpServer } from '@modelcontextprotocol/server'
+import { type CallToolResult, InMemoryTransport, McpServer } from '@modelcontextprotocol/server'
 import { createMcpHandler } from 'agents/mcp/server'
 import { z } from 'zod'
 import {
@@ -66,9 +66,9 @@ const toolCategories = {
 
 type StubProps = { name?: string; email: string; accessToken: string }
 
-const workerOptions = (
-	over: Partial<McpWorkerOptions<StubEnv, StubClient, StubProps>> = {},
-): McpWorkerOptions<StubEnv, StubClient, StubProps> => ({
+type StubOptions = McpWorkerOptions<StubEnv, StubClient, StubProps>
+
+const workerOptions = (over: Partial<StubOptions> = {}): StubOptions => ({
 	server: { name: 'Widget Server', version: '1.0.0' },
 	toolCategories,
 	signIn: googleSignIn(),
@@ -91,8 +91,15 @@ const providerConfig = () =>
 		>
 	}
 
+/** The options the factory handed `new McpServer` for its first request. */
+const serverOptionsGiven = () => serverMock.mock.calls[0][1] as Record<string, unknown>
+
+/** The options the factory handed `createMcpHandler` for its first request. */
+const handlerOptionsGiven = () =>
+	(handlerMock.mock.calls[0] as unknown as [unknown, Record<string, unknown>])[1]
+
 /** Every server the per-request factory built, in order. */
-let servers: unknown[]
+let servers: McpServer[]
 
 /** What the sign-in shell writes onto every grant. */
 const grantProps = {
@@ -115,7 +122,7 @@ beforeEach(() => {
 	servers = []
 	// The mock plays the one part of the real handler this file depends on: it invokes the
 	// server factory once per call, the way the real one builds a server per request.
-	handlerMock.mockImplementation(((serverFactory: () => unknown) => {
+	handlerMock.mockImplementation(((serverFactory: () => McpServer) => {
 		servers.push(serverFactory())
 		return vi.fn(async () => new Response(null))
 	}) as unknown as typeof createMcpHandler)
@@ -402,10 +409,7 @@ describe('the route and the origin allowlist', () => {
 
 		await fetchOnce('/api/mcp')
 
-		const [, handlerOptions] = handlerMock.mock.calls[0] as unknown as [
-			unknown,
-			Record<string, unknown>,
-		]
+		const handlerOptions = handlerOptionsGiven()
 		expect(handlerOptions.route).toBe('/api/mcp')
 	})
 
@@ -424,10 +428,7 @@ describe('the route and the origin allowlist', () => {
 
 		await fetchOnce('/')
 
-		const [, handlerOptions] = handlerMock.mock.calls[0] as unknown as [
-			unknown,
-			Record<string, unknown>,
-		]
+		const handlerOptions = handlerOptionsGiven()
 		expect(handlerOptions.route).toBe('/')
 	})
 
@@ -450,10 +451,7 @@ describe('the route and the origin allowlist', () => {
 
 		await fetchOnce()
 
-		const [, handlerOptions] = handlerMock.mock.calls[0] as unknown as [
-			unknown,
-			Record<string, unknown>,
-		]
+		const handlerOptions = handlerOptionsGiven()
 		expect(handlerOptions.allowedOriginHostnames).toEqual(['app.example.com'])
 	})
 
@@ -465,22 +463,12 @@ describe('the route and the origin allowlist', () => {
 
 		await fetchOnce()
 
-		const [, handlerOptions] = handlerMock.mock.calls[0] as unknown as [
-			unknown,
-			Record<string, unknown>,
-		]
+		const handlerOptions = handlerOptionsGiven()
 		expect('allowedOriginHostnames' in handlerOptions).toBe(false)
 	})
 })
 
 describe('the server and handler options', () => {
-	/** The options the factory handed `new McpServer` for its first request. */
-	const serverOptionsGiven = () => serverMock.mock.calls[0][1] as Record<string, unknown>
-
-	/** The options the factory handed `createMcpHandler` for its first request. */
-	const handlerOptionsGiven = () =>
-		(handlerMock.mock.calls[0] as unknown as [unknown, Record<string, unknown>])[1]
-
 	it('hands the server its own options alongside the info, with the default limit and cacheHints', async () => {
 		createMcpWorker(workerOptions({ serverOptions: { instructions: 'Use the widget tools.' } }))
 
@@ -531,15 +519,9 @@ describe('the server and handler options', () => {
 	})
 
 	it('refuses the options it owns through types', () => {
-		expectTypeOf<
-			NonNullable<McpWorkerOptions<StubEnv, StubClient, StubProps>['serverOptions']>
-		>().not.toHaveProperty('cacheHints')
-		expectTypeOf<
-			NonNullable<McpWorkerOptions<StubEnv, StubClient, StubProps>['handlerOptions']>
-		>().not.toHaveProperty('route')
-		expectTypeOf<
-			NonNullable<McpWorkerOptions<StubEnv, StubClient, StubProps>['handlerOptions']>
-		>().not.toHaveProperty('authContext')
+		expectTypeOf<NonNullable<StubOptions['serverOptions']>>().not.toHaveProperty('cacheHints')
+		expectTypeOf<NonNullable<StubOptions['handlerOptions']>>().not.toHaveProperty('route')
+		expectTypeOf<NonNullable<StubOptions['handlerOptions']>>().not.toHaveProperty('authContext')
 	})
 
 	describe('a tool input over the limit', () => {
@@ -557,14 +539,14 @@ describe('the server and handler options', () => {
 			const response = new Promise<unknown>((resolve) => {
 				client.onmessage = resolve
 			})
-			await (servers[0] as McpServer).connect(transport)
+			await servers[0].connect(transport)
 			await client.send({
 				jsonrpc: '2.0',
 				id: 1,
 				method: 'tools/call',
 				params: { name: 'tag_widgets', arguments: args },
 			})
-			return (await response) as { result: { isError?: boolean; content: { text: string }[] } }
+			return (await response) as { result: CallToolResult }
 		}
 
 		beforeEach(() => tagWidgets.mockClear())
@@ -576,7 +558,9 @@ describe('the server and handler options', () => {
 			const { result } = await callTool({ ids: Array.from({ length: 10_000 }, () => 'w') })
 
 			expect(result.isError).toBe(true)
-			expect(result.content[0].text).toContain('more than the maximum of 10000 elements')
+			expect(result.content[0]).toMatchObject({
+				text: expect.stringContaining('more than the maximum of 10000 elements'),
+			})
 			expect(tagWidgets).not.toHaveBeenCalled()
 		})
 
@@ -596,7 +580,9 @@ describe('the server and handler options', () => {
 
 			const { result } = await callTool({ ids: ['a', 'b', 'c'] })
 
-			expect(result.content[0].text).toContain('more than the maximum of 3 elements')
+			expect(result.content[0]).toMatchObject({
+				text: expect.stringContaining('more than the maximum of 3 elements'),
+			})
 			expect(tagWidgets).not.toHaveBeenCalled()
 		})
 	})
