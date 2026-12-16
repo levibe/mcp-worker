@@ -218,13 +218,10 @@ export const createMcpWorker = <TEnv extends SignInSecrets, C, P>(
 			// again, which is the one-time cost of the envelope arriving.
 			if (!isGrantProps(ctx.props)) {
 				return Promise.resolve(
-					new Response(JSON.stringify({ error: 'invalid_token' }), {
-						headers: {
-							'Content-Type': 'application/json',
-							'WWW-Authenticate': 'Bearer error="invalid_token"',
-						},
-						status: 401,
-					}),
+					Response.json(
+						{ error: 'invalid_token' },
+						{ headers: { 'WWW-Authenticate': 'Bearer error="invalid_token"' }, status: 401 },
+					),
 				)
 			}
 			// The provider types props as unknown because it can't know what sign-in wrote. Past the
