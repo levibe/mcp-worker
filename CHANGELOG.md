@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-15
+
 ### Added
 
 - Sign-in adapters: `createSignInHandler` runs consent, a sealed per-flow cookie and the nonce check around an adapter's own steps, and `googleSignIn` is the first adapter. See the README's "Sign-in" section.
