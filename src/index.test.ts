@@ -92,7 +92,7 @@ const providerConfig = () =>
 	}
 
 /** The options the factory handed `new McpServer` for its first request. */
-const serverOptionsGiven = () => serverMock.mock.calls[0][1] as Record<string, unknown>
+const serverOptionsGiven = () => serverMock.mock.calls[0][1]
 
 /** The options the factory handed `createMcpHandler` for its first request. */
 const handlerOptionsGiven = () =>
@@ -409,8 +409,7 @@ describe('the route and the origin allowlist', () => {
 
 		await fetchOnce('/api/mcp')
 
-		const handlerOptions = handlerOptionsGiven()
-		expect(handlerOptions.route).toBe('/api/mcp')
+		expect(handlerOptionsGiven().route).toBe('/api/mcp')
 	})
 
 	// A dedicated mcp.* subdomain makes the '/mcp' path redundant, so a deployment can mount the
@@ -428,8 +427,7 @@ describe('the route and the origin allowlist', () => {
 
 		await fetchOnce('/')
 
-		const handlerOptions = handlerOptionsGiven()
-		expect(handlerOptions.route).toBe('/')
+		expect(handlerOptionsGiven().route).toBe('/')
 	})
 
 	it('rejects an empty route array rather than silently dropping the endpoint', () => {
@@ -451,8 +449,7 @@ describe('the route and the origin allowlist', () => {
 
 		await fetchOnce()
 
-		const handlerOptions = handlerOptionsGiven()
-		expect(handlerOptions.allowedOriginHostnames).toEqual(['app.example.com'])
+		expect(handlerOptionsGiven().allowedOriginHostnames).toEqual(['app.example.com'])
 	})
 
 	// Absent rather than undefined, so the handler's own default decides — an explicit
@@ -463,8 +460,7 @@ describe('the route and the origin allowlist', () => {
 
 		await fetchOnce()
 
-		const handlerOptions = handlerOptionsGiven()
-		expect('allowedOriginHostnames' in handlerOptions).toBe(false)
+		expect('allowedOriginHostnames' in handlerOptionsGiven()).toBe(false)
 	})
 })
 
@@ -497,24 +493,7 @@ describe('the server and handler options', () => {
 
 		await fetchOnce()
 
-		expect(serverOptionsGiven().maxToolInputElements).toBe(10_000)
-	})
-
-	it('drops an allowlist or auth context that reaches handlerOptions past its type', async () => {
-		const onerror = vi.fn()
-		createMcpWorker(
-			workerOptions({
-				handlerOptions: {
-					allowedOriginHostnames: '*',
-					authContext: { props: { user: 'someone else' } },
-					onerror,
-				} as StubOptions['handlerOptions'],
-			}),
-		)
-
-		await fetchOnce()
-
-		expect(handlerOptionsGiven()).toEqual({ onerror, route: '/mcp' })
+		expect(serverOptionsGiven()).toMatchObject({ maxToolInputElements: 10_000 })
 	})
 
 	it.each([0, -1, Number.NaN])('refuses a limit of %s when the worker is built', (limit) => {
@@ -523,22 +502,25 @@ describe('the server and handler options', () => {
 		).toThrow(RangeError)
 	})
 
-	it('hands the handler its options, with the route the factory owns', async () => {
+	// The keys it owns are cast in past the Omit, the way a caller could.
+	it('hands the handler its options, keeping the route, allowlist and auth context its own', async () => {
 		const onerror = vi.fn()
 		createMcpWorker(
 			workerOptions({
 				route: '/tools',
-				handlerOptions: { maxRequestBodySize: 65_536, onerror },
+				handlerOptions: {
+					maxRequestBodySize: 65_536,
+					onerror,
+					route: '/elsewhere',
+					allowedOriginHostnames: '*',
+					authContext: { props: { user: 'someone else' } },
+				} as StubOptions['handlerOptions'],
 			}),
 		)
 
 		await fetchOnce('/tools')
 
-		expect(handlerOptionsGiven()).toEqual({
-			maxRequestBodySize: 65_536,
-			onerror,
-			route: '/tools',
-		})
+		expect(handlerOptionsGiven()).toEqual({ maxRequestBodySize: 65_536, onerror, route: '/tools' })
 	})
 
 	it('refuses the options it owns through types', () => {
@@ -555,8 +537,9 @@ describe('the server and handler options', () => {
 			],
 		}
 
-		/** Calls a tool, in process, on the server the factory built for one request. */
-		const callTool = async (args: unknown) => {
+		/** Calls the tool with `count` ids, in process, on the server the factory built for one request. */
+		const callTool = async (count: number, serverOptions?: StubOptions['serverOptions']) => {
+			createMcpWorker(workerOptions({ toolCategories: categories, serverOptions }))
 			await fetchOnce()
 			const [client, transport] = InMemoryTransport.createLinkedPair()
 			const response = new Promise<unknown>((resolve) => {
@@ -567,7 +550,7 @@ describe('the server and handler options', () => {
 				jsonrpc: '2.0',
 				id: 1,
 				method: 'tools/call',
-				params: { name: 'tag_widgets', arguments: args },
+				params: { name: 'tag_widgets', arguments: { ids: Array(count).fill('w') } },
 			})
 			return (await response) as { result: CallToolResult }
 		}
@@ -575,38 +558,25 @@ describe('the server and handler options', () => {
 		beforeEach(() => tagWidgets.mockClear())
 
 		// `ids` itself is one member, so 10,000 ids is 10,001 elements.
-		it('is refused by default before the tool runs', async () => {
-			createMcpWorker(workerOptions({ toolCategories: categories }))
+		it.each([
+			{ limit: undefined, ids: 10_000, message: 'more than the maximum of 10000 elements' },
+			{ limit: 3, ids: 3, message: 'more than the maximum of 3 elements' },
+		])(
+			'is refused before the tool runs, with a limit of $limit',
+			async ({ limit, ids, message }) => {
+				const { result } = await callTool(ids, { maxToolInputElements: limit })
 
-			const { result } = await callTool({ ids: Array.from({ length: 10_000 }, () => 'w') })
-
-			expect(result.isError).toBe(true)
-			expect(result.content[0]).toMatchObject({
-				text: expect.stringContaining('more than the maximum of 10000 elements'),
-			})
-			expect(tagWidgets).not.toHaveBeenCalled()
-		})
+				expect(result.isError).toBe(true)
+				expect(result.content[0]).toMatchObject({ text: expect.stringContaining(message) })
+				expect(tagWidgets).not.toHaveBeenCalled()
+			},
+		)
 
 		it('runs the tool at the limit', async () => {
-			createMcpWorker(workerOptions({ toolCategories: categories }))
-
-			const { result } = await callTool({ ids: Array.from({ length: 9_999 }, () => 'w') })
+			const { result } = await callTool(9_999)
 
 			expect(result.isError).toBeUndefined()
 			expect(tagWidgets).toHaveBeenCalledOnce()
-		})
-
-		it("is measured against a deployment's own limit", async () => {
-			createMcpWorker(
-				workerOptions({ toolCategories: categories, serverOptions: { maxToolInputElements: 3 } }),
-			)
-
-			const { result } = await callTool({ ids: ['a', 'b', 'c'] })
-
-			expect(result.content[0]).toMatchObject({
-				text: expect.stringContaining('more than the maximum of 3 elements'),
-			})
-			expect(tagWidgets).not.toHaveBeenCalled()
 		})
 	})
 })
