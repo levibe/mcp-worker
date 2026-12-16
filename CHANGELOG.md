@@ -8,13 +8,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ### Added
 
-- `createClient` receives the signed-in user's props as a second argument, so a client can act as that user instead of a shared credential.
+- Sign-in adapters: `createSignInHandler` runs consent, a sealed per-flow cookie and the nonce check around an adapter's own steps, and `googleSignIn` is the first adapter. See the README's "Sign-in" section.
+- `createClient` receives the grant's props as a second argument, so a client can act as the signed-in user instead of a shared credential.
 
 ### Changed
 
+- **Breaking:** `createMcpWorker` requires `signIn` and infers its type arguments; `requireAllowedEmails` moves into `googleSignIn`. The README's upgrade section has the steps.
+- **Breaking:** a grant's props are an envelope, `{ user: { id, label }, upstream }`. Grants issued before the upgrade answer `invalid_token`, so their users sign in again once.
+- The OAuth `state` is a bare nonce; the authorization request travels in an encrypted `__Host-mcp-auth-flow` cookie instead.
 - Sign-in cookies are renamed with the `__Host-` prefix, so a sibling host can't plant one. Sign-ins in progress at upgrade fail once, and approved clients see the approval dialog once more.
 - The approval dialog refuses to be framed.
 - A failed Google userinfo call answers a fixed message; Google's response text goes to the log only.
+
+### Removed
+
+- `createGoogleHandler`, `GoogleHandlerEnv` and `Props`. Use `googleSignIn` and `GoogleProps`.
 
 ## [0.4.1] - 2026-08-24
 

@@ -1,6 +1,6 @@
 # @levibe/mcp-worker
 
-Shared MCP server infrastructure for Cloudflare Workers: a tool registry with reach-level ceilings, a retrying fetch transport, and Google OAuth for MCP clients, composed by one factory that returns the Worker to `export default`.
+Shared MCP server infrastructure for Cloudflare Workers: a tool registry with reach-level ceilings, a retrying fetch transport, and OAuth for MCP clients with a pluggable sign-in (Google included), composed by one factory that returns the Worker to `export default`.
 
 The modules were extracted from [zendesk-mcp-cloudflare](https://github.com/levibe/zendesk-mcp-cloudflare) after they had been running in production there. That repo's CLAUDE.md and this one carry the design arguments; this README covers what a consumer needs to get right.
 
@@ -10,10 +10,10 @@ Subpath exports keep dependency reach honest. A consumer of `./registry` plus `.
 
 | Import path                   | What it carries                                                                                                                                                                                                               | Runtime peers it needs                               |
 | ----------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------- |
-| `@levibe/mcp-worker`          | `createMcpWorker`, plus everything `./registry` exports                                                                                                                                                                       | all five                                             |
+| `@levibe/mcp-worker`          | `createMcpWorker`, `googleSignIn` and the sign-in adapter types, plus everything `./registry` exports                                                                                                                         | all five                                             |
 | `@levibe/mcp-worker/registry` | `toolFactory`, `ToolDefinition`, `registerTools`, `registerAllTools`, `announceWithheldTools`, `resolveCeilings`, `isWithinCeiling`, the level types, `withErrorHandling`, `requireChanges`, `McpToolResponse`, `InferParams` | zod (types only from `@modelcontextprotocol/server`) |
 | `@levibe/mcp-worker/http`     | `HttpClient`, `HttpRequestError`, `HttpClientOptions`                                                                                                                                                                         | none                                                 |
-| `@levibe/mcp-worker/oauth`    | `createGoogleHandler`, `GoogleHandlerSecrets`, `GoogleHandlerEnv`, `Props`, the upstream OAuth helpers, the approval dialog, the base64 helpers                                                                               | hono, `@cloudflare/workers-oauth-provider`           |
+| `@levibe/mcp-worker/oauth`    | `createSignInHandler`, `googleSignIn`, the adapter and props types, the upstream OAuth helpers, the approval dialog, the base64 helpers                                                                                       | hono, `@cloudflare/workers-oauth-provider`           |
 
 ## Installing
 
@@ -72,26 +72,56 @@ export type MyToolDefinition = ToolDefinition<MyClient>
 
 ```ts
 // src/index.ts: one config call builds the whole Worker.
-import { createMcpWorker } from '@levibe/mcp-worker'
+import { createMcpWorker, googleSignIn } from '@levibe/mcp-worker'
 import { MyClient } from './my-client'
 import { toolCategories } from './tools'
 
-export default createMcpWorker<Env, MyClient>({
+export default createMcpWorker({
 	server: { name: 'My API Server', version: '1.0.0' },
 	toolCategories,
-	createClient: (env) => new MyClient(env),
+	signIn: googleSignIn({ requireAllowedEmails: true }),
+	createClient: (env: Env, props) => new MyClient(env, props),
 	ceilingsFrom: (env) => env.TOOL_CEILINGS,
 	approvalDialog: { name: 'My MCP' },
 })
 ```
 
+No type arguments: the factory infers the env from `signIn` and your own functions (annotate `createClient`'s `env` with your `Env`), the client from `createClient`, and the props from `signIn`. An `Env` missing the secrets the adapter reads is a compile error.
+
 The factory owns two invariants that fail silently under local testing and loudly under load: the `McpServer` and the client are rebuilt for every request, and the withheld-tools announcement runs once per isolate from inside `fetch`. Do not reconstruct this wiring by hand to save a dependency; the doc comment on `createMcpWorker` explains what goes wrong.
 
-Defaults a deployment can override, each documented on `McpWorkerOptions`: `route` (`/mcp`, or an array to mount the endpoint on several paths at once — `['/mcp', '/']` also answers at a bare subdomain root, though the bare root works only for clients you drive yourself and not for Claude's hosted connector, which needs the `/mcp` URL; the doc comment on `route` explains why), `refreshTokenTTL` (90 days; a risk-posture decision, so state your own number when your deployment has its own argument), `clientRegistrationTTL` (400 days), `cacheHints` (five minutes on `tools/list`), `allowedOriginHostnames` (widen browser origins one hostname at a time, never with a wildcard), and `requireAllowedEmails` (off; when true, a blank or unset `ALLOWED_EMAILS` refuses every sign-in instead of admitting anyone — state it on a deployment whose tools are not for strangers).
+Defaults a deployment can override, each documented on `McpWorkerOptions`: `route` (`/mcp`, or an array to mount the endpoint on several paths at once — `['/mcp', '/']` also answers at a bare subdomain root, though the bare root works only for clients you drive yourself and not for Claude's hosted connector, which needs the `/mcp` URL; the doc comment on `route` explains why), `refreshTokenTTL` (90 days; a risk-posture decision, so state your own number when your deployment has its own argument), `clientRegistrationTTL` (400 days), `cacheHints` (five minutes on `tools/list`), and `allowedOriginHostnames` (widen browser origins one hostname at a time, never with a wildcard). `googleSignIn` takes `requireAllowedEmails` (off; when true, a blank or unset `ALLOWED_EMAILS` refuses every sign-in instead of admitting anyone — state it on a deployment whose tools are not for strangers).
+
+## Sign-in
+
+`signIn` is required. `googleSignIn` signs users in through Google; a deployment whose users sign in to their own account on another upstream writes its own adapter:
+
+```ts
+import type { SignInAdapter } from '@levibe/mcp-worker'
+
+export const mySignIn: SignInAdapter<MySecrets, MyProps> = {
+	// After consent. `state` is this flow's nonce: send it upstream, or put it in your page's form.
+	begin: (c, { state }) => ({ redirect: upstreamAuthorizeUrl(c.env, state) }),
+	steps: [
+		{
+			method: 'GET',
+			path: '/callback',
+			// Runs only once `state` matches the nonce in this browser's flow cookie.
+			run: async (c, { params, data }) => ({
+				finish: { userId: '…', label: '…', props: await exchange(c.env, params.code) },
+			}),
+		},
+	],
+}
+```
+
+The shell owns consent, the flow cookie, the nonce check and every response, so an adapter cannot skip them. Steps return descriptors, not `Response`s: `{ redirect }` or `{ html }` (either may carry `data`, which the shell keeps in the sealed flow cookie for the next step), `{ refuse: { status, message } }` with a fixed message, or `{ finish }`. A step that throws answers a fixed 502. `userId` must not contain `:`, which the OAuth provider's token format uses as a separator.
+
+Every grant's props are an envelope, `{ user: { id, label }, upstream }`, where `upstream` is the adapter's own props. `createClient` receives them as its second argument, and a tool reads them through `getMcpAuthContext()`.
 
 ## The companion env.d.ts
 
-`wrangler types` generates an `Env` with bindings and plain vars only. Secrets set through the dashboard or `wrangler secret put` never appear in it, so on day one `createMcpWorker<Env, C>` fails its `TEnv extends GoogleHandlerSecrets` constraint with an error that reads like a broken package rather than a missing field. Hand-maintain a companion `env.d.ts` that merges the secret contract into the generated interface:
+`wrangler types` generates an `Env` with bindings and plain vars only. Secrets set through the dashboard or `wrangler secret put` never appear in it, so on day one `createMcpWorker` fails to fit your `Env` to the secrets `signIn` reads, with an error that reads like a broken package rather than a missing field. Hand-maintain a companion `env.d.ts` that merges the secret contract into the generated interface. The shell needs `COOKIE_ENCRYPTION_KEY`; `googleSignIn` adds the Google ones:
 
 ```ts
 // env.d.ts, committed. Keep in sync with the secrets you actually set.
@@ -105,6 +135,13 @@ interface Env {
 	ALLOWED_EMAILS?: string
 }
 ```
+
+## Upgrading to the sign-in adapters
+
+- Replace `requireAllowedEmails` at the top level with `signIn: googleSignIn({ requireAllowedEmails })`, or `googleSignIn()` without it.
+- Drop the explicit type arguments to `createMcpWorker` and annotate `createClient`'s `env` instead.
+- Read the Google props as `props.upstream` (`name`, `email`, `accessToken`) and the signed-in user as `props.user`.
+- Every grant issued before the upgrade answers `invalid_token` once and its user signs in again, because its props predate the envelope. Flows in progress at deploy also fail once.
 
 ## The OAUTH_KV assumption
 

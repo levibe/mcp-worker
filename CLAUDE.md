@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-`@levibe/mcp-worker` packages the MCP-server infrastructure extracted from zendesk-mcp-cloudflare: the tool registry with reach-level ceilings (`src/registry/`), the retrying HTTP transport (`src/http/`), the Google OAuth handler with its nonce-cookie CSRF binding (`src/oauth/`), and the `createMcpWorker` factory (`src/index.ts`) that composes them into a Worker. It publishes to GitHub Packages with subpath exports mirroring those directories.
+`@levibe/mcp-worker` packages the MCP-server infrastructure extracted from zendesk-mcp-cloudflare: the tool registry with reach-level ceilings (`src/registry/`), the retrying HTTP transport (`src/http/`), the sign-in shell with its flow-cookie CSRF binding and the Google adapter (`src/oauth/`), and the `createMcpWorker` factory (`src/index.ts`) that composes them into a Worker. It publishes to GitHub Packages with subpath exports mirroring those directories.
 
 The modules arrived as a pure copy of the post-Phase-A zendesk tree (zendesk-mcp-cloudflare#93), and the README covers the consumer-facing contracts. What follows is the rationale a change here has to survive.
 
@@ -32,20 +32,25 @@ Publication is a comparison of two declarations: the level a tool declares at it
 
 The level is a required argument of the bound tool factory with no default, because a default is either fail-open or a silent withhold — the safety property is "nothing is exposed until a human classified it". The tool's name plays no part, so no naming convention ever publishes a future tool by itself. A withheld tool stays live code — compiled, linted, tested — because withholding is a runtime comparison against configuration, which no static analysis can prove dead. `resolveCeilings` fails closed to `read` on every group when the config is missing or malformed, and the caller logs the refusal loudly because a silent fail-closed just looks like tools vanishing.
 
-## A cookie is what binds the OAuth state, and a signature would not
+## A cookie is what binds a sign-in, and a signature would not
 
-`redirectToGoogle` mints a random nonce, puts it in the `state` Google hands back and sets it as an `HttpOnly; Secure; SameSite=Lax` cookie named with the `__Host-` prefix, and `/callback` refuses anything where the two disagree. That is what stops an authorization-code injection: an attacker starts a flow of their own and hands the victim the resulting callback URL, and without this the victim's client session ends up bound to the attacker's Google identity.
+Sign-in is split in two (`src/oauth/`). The shell, `createSignInHandler`, owns consent on `/authorize`, the flow cookie, the nonce check, every response, and `completeAuthorization`. An adapter, such as `googleSignIn`, owns only what is the upstream's: `begin` (where to send an approved user) and its steps (how to turn what comes back into an identity). Keep anything security-relevant in the shell, because the next adapter would otherwise have to rederive it.
 
-The trap is thinking an HMAC would do instead — `signData` is right there in `src/oauth/workers-oauth-utils.ts`, so the shortcut is available. Signing proves the state is one we minted, and the attacker's state **is** one we minted, obtained by starting a flow themselves. What an attacker cannot do is set a cookie on somebody else's browser, so the cookie is the control.
+When a flow starts, the shell mints a random nonce, sends it upstream as the `state`, and seals the nonce, the authorization request and the adapter's data into an `HttpOnly; Secure; SameSite=Lax` cookie, `__Host-mcp-auth-flow`, encrypted with AES-GCM under a key HKDF-derives from `COOKIE_ENCRYPTION_KEY`. Before any step runs, the shell refuses a request whose `state` doesn't match the nonce in this browser's cookie. That stops an authorization-code injection: an attacker starts a flow of their own and hands the victim the resulting callback URL, and without the check the victim's client session ends up bound to the attacker's upstream identity.
 
-Three details each fail in a way that looks like something else:
+The trap is thinking the seal does that job. Sealing proves the record is one we minted, and the attacker's record **is** one we minted, obtained by starting a flow themselves. What an attacker cannot do is set a cookie on somebody else's browser, so the cookie is the control and the seal only keeps its contents honest. The record lives in a cookie rather than KV because `/authorize` is open to anyone, so KV would mean a write per anonymous visit.
 
-- `SameSite=Lax` is required rather than chosen. The return from Google is a cross-site top-level navigation, which `Lax` permits and `Strict` drops — so `Strict` would refuse every sign-in rather than only the forged ones.
-- The `Set-Cookie` has to go on a `Headers` and be `append`ed. `POST /authorize` already carries the approval cookie, and a second `Set-Cookie` key on a plain object literal replaces it rather than accompanying it, so the approval is silently discarded and nothing about the redirect looks wrong.
-- The `__Host-` prefix is part of the control, not decoration. Without it a sibling host on the same parent domain can set the cookie with `Domain=`, pairing a nonce it chose with a state it minted, and the comparison passes. The approved-clients cookie carries the prefix for the same reason.
+Details that each fail in a way that looks like something else:
+
+- `SameSite=Lax` is required rather than chosen. The return from Google is a cross-site top-level navigation, which `Lax` permits and `Strict` drops, so `Strict` would refuse every sign-in rather than only the forged ones. The same rule means a POST step is reachable only same-site, which is the intended shape for a page on this origin posting a credential back.
+- The shell builds every response. Cookies go on a `Headers` and are `append`ed: `POST /authorize` already carries the approval cookie, and a second `Set-Cookie` key on a plain object literal replaces it rather than accompanying it. And never `Response.redirect`, whose headers are immutable, so appending a cookie throws. That is why adapters return descriptors (`redirect`, `html`, `finish`, `refuse`) rather than a `Response`.
+- The `__Host-` prefix is part of the control, not decoration. Without it a sibling host on the same parent domain can set the cookie with `Domain=` and end or replace this browser's flow. The approved-clients cookie carries the prefix for the same reason.
 - A missing cookie is fatal, and that is the deliberate cost. The alternative is a check that is decorative, since the attack's ordinary shape is a browser presenting no cookie at all.
+- The sealed cookie must stay under a browser's 4 KB limit, which browsers enforce by dropping the cookie silently. `sealFlow` refuses past that, so an adapter keeping too much data fails at the step that added it, not later as a nonce mismatch.
 
-`/callback` cannot restart the flow to soften that: restarting means calling `redirectToGoogle` directly, and `GET /authorize` only reaches that after the approval gate — so a restart skips consent and inverts the attack rather than fixing it.
+A step cannot restart the flow to soften the missing-cookie cost: restarting means calling `begin` directly, and `GET /authorize` only reaches that after the approval gate, so a restart skips consent and inverts the attack rather than fixing it.
+
+The shell writes props as an envelope, `{ user: { id, label }, upstream }`, so whoever reads them finds the signed-in user in one place whatever the upstream. `createMcpWorker` answers a grant without the envelope with an `invalid_token` 401, so a client holding a grant from before the envelope signs in again rather than reaching a tool. A future reshape of the envelope should add a version field rather than a second shape test.
 
 ## The transport
 
