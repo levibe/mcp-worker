@@ -500,6 +500,22 @@ describe('the server and handler options', () => {
 		expect(serverOptionsGiven().maxToolInputElements).toBe(10_000)
 	})
 
+	it('drops an allowlist or auth context that reaches handlerOptions past its type', async () => {
+		createMcpWorker(
+			workerOptions({
+				handlerOptions: {
+					allowedOriginHostnames: '*',
+					authContext: { props: { user: 'someone else' } },
+					onerror: () => {},
+				} as StubOptions['handlerOptions'],
+			}),
+		)
+
+		await fetchOnce()
+
+		expect(Object.keys(handlerOptionsGiven()).sort()).toEqual(['onerror', 'route'])
+	})
+
 	it.each([0, -1, Number.NaN])('refuses a limit of %s when the worker is built', (limit) => {
 		expect(() =>
 			createMcpWorker(workerOptions({ serverOptions: { maxToolInputElements: limit } })),

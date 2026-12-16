@@ -204,6 +204,13 @@ export const createMcpWorker = <TEnv extends SignInSecrets, C, P extends A, A = 
 	if (!(maxToolInputElements >= 1)) {
 		throw new RangeError('maxToolInputElements must be at least 1, or Infinity')
 	}
+	// The Omit on handlerOptions is only a type, so a cast could still hand the handler a wildcard
+	// allowlist or an auth context other than the grant's. Dropped here so neither can arrive.
+	const {
+		allowedOriginHostnames: _allowedOriginHostnames,
+		authContext: _authContext,
+		...handlerOptions
+	} = (options.handlerOptions ?? {}) as CreateMcpHandlerOptions
 	const serverOptions: McpServerOptions = {
 		...options.serverOptions,
 		maxToolInputElements,
@@ -270,7 +277,7 @@ export const createMcpWorker = <TEnv extends SignInSecrets, C, P extends A, A = 
 			const props = ctx.props as GrantProps<A>
 
 			return createMcpHandler(() => createServer(env, props, resolved.ceilings), {
-				...options.handlerOptions,
+				...handlerOptions,
 				route: handlerRoute,
 				...(options.allowedOriginHostnames !== undefined
 					? { allowedOriginHostnames: options.allowedOriginHostnames }
