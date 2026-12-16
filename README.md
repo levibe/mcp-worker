@@ -102,16 +102,16 @@ Every registered tool carries MCP annotations, the hints a client reads when dec
 | `stage`, `write` | `readOnlyHint: false`                          |
 | `delete`         | `readOnlyHint: false`, `destructiveHint: true` |
 
-State the rest (`title`, `idempotentHint`, `openWorldHint`, and `destructiveHint` on a `stage` or `write`) as `annotations` on the definition. A hint left unset takes the MCP spec's default, so a `stage` or `write` tool counts as destructive unless it says otherwise. To give every write of a deployment the same hints, set them where you bind the factory:
+State the rest (`title`, `idempotentHint`, `openWorldHint`, and `destructiveHint` on a `stage` or `write`) as `annotations` on the definition. A hint left unset takes the MCP spec's default, so a `stage` or `write` tool counts as destructive unless it says otherwise. To give every tool of a deployment the same hints, set them where you bind the factory:
 
 ```ts
 const bind = toolFactory<MyClient>()
 
 // This API's writes only ever add; none overwrites or removes anything.
-export const createTool: typeof bind = (...args) => {
-	const tool = bind(...args)
-	return tool.level === 'read' ? tool : { ...tool, annotations: { destructiveHint: false } }
-}
+export const createTool: typeof bind = (...args) => ({
+	...bind(...args),
+	annotations: { destructiveHint: false },
+})
 ```
 
 The level wins where the two disagree. `readOnlyHint` isn't accepted on a definition, and a `delete` stays destructive whatever it states, because a write marked read-only or a delete marked additive is one a client may run without asking.
