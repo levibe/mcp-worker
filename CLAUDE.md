@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-`@levibe/mcp-worker` packages the MCP-server infrastructure extracted from zendesk-mcp-cloudflare: the tool registry with reach-level ceilings (`src/registry/`), the retrying HTTP transport (`src/http/`), the Google OAuth handler with its nonce-cookie CSRF binding (`src/oauth/`), and the `createMcpWorker` factory (`src/index.ts`) that composes them into a Worker. It publishes to GitHub Packages with subpath exports mirroring those directories.
+`@levibe/mcp-worker` packages the MCP-server infrastructure extracted from zendesk-mcp-cloudflare: the tool registry with reach-level ceilings (`src/registry/`), the retrying HTTP transport (`src/http/`), the sign-in shell with its flow-cookie CSRF binding and the Google adapter (`src/oauth/`), and the `createMcpWorker` factory (`src/index.ts`) that composes them into a Worker. It publishes to GitHub Packages with subpath exports mirroring those directories.
 
 The modules arrived as a pure copy of the post-Phase-A zendesk tree (zendesk-mcp-cloudflare#93), and the README covers the consumer-facing contracts. What follows is the rationale a change here has to survive.
 
@@ -15,6 +15,12 @@ MCP revision 2026-07-28 removed protocol-level sessions, and `createMcpWorker` i
 Hoisting the server to module scope to save rebuilding the tools is the mistake the factory exists to make impossible. Nothing in the SDK stops you: `Server.connect` reassigns its transport without complaint, and the single-use check sits on the transport rather than the server, so a shared instance answers sequential requests correctly — which is exactly what local testing produces. It comes apart under concurrency, through teardown rather than dispatch: finishing one exchange closes the server, and closing aborts every request handler still in flight on that instance, so those requests never settle. The failure is invisible until it is load-dependent and hard to attribute. That is why per-request construction sits inside the handler where nobody can hoist it, and why the factory test pins it.
 
 The second invariant is the announcement. `announceWithheldTools` is separate from `registerAllTools` because since the per-request rebuild, anything logged as a side effect of registration would repeat on every tool call. The ceilings come from `env`, which module scope never sees on Workers, so the announcement runs from inside `fetch` behind a once-per-isolate flag — the factory is called once at the consumer's module scope, so its closure lifetime is the isolate's. A refused config is deliberately not folded into that once: failing closed is otherwise invisible, so the refusal is logged on every request it affects while the announcement happens once.
+
+## The token exchange reads env from the isolate
+
+The provider calls `tokenExchangeCallback` with the grant and nothing of the request, so an adapter's `refresh` has no env of its own to read. The factory overrides `fetch` on the provider instance to record each request's env in a closure the callback reads. Two things look refactorable and are not. Returning a wrapper object instead of the instance would drop the provider's other members, `purgeExpiredData` among them, which a consumer calls from a scheduled handler. Threading env through `AsyncLocalStorage` would make `nodejs_compat` a requirement for a value that is the same on every request anyway: an isolate runs one version of one Worker, so a concurrent request overwriting the closure writes equivalent bindings.
+
+A refresh failure answers `invalid_grant` only for `SignInExpired`, which also revokes the grant; anything else answers `temporarily_unavailable` and keeps it. Collapsing the two would turn every upstream blip into a forced sign-in.
 
 ## The tool list's TTL is the only staleness bound
 
@@ -32,19 +38,27 @@ Publication is a comparison of two declarations: the level a tool declares at it
 
 The level is a required argument of the bound tool factory with no default, because a default is either fail-open or a silent withhold — the safety property is "nothing is exposed until a human classified it". The tool's name plays no part, so no naming convention ever publishes a future tool by itself. A withheld tool stays live code — compiled, linted, tested — because withholding is a runtime comparison against configuration, which no static analysis can prove dead. `resolveCeilings` fails closed to `read` on every group when the config is missing or malformed, and the caller logs the refusal loudly because a silent fail-closed just looks like tools vanishing.
 
-## A cookie is what binds the OAuth state, and a signature would not
+The level also decides the MCP annotations it settles, and decides them over the definition rather than under it: `readOnlyHint` is exactly "the level is `read`", and a `delete` is destructive. Clients use those two hints to skip asking the user, so a definition that could contradict them could publish a write that runs unconfirmed; the type refuses `readOnlyHint` and registration overrides both anyway. Everything else (`title`, `idempotentHint`, `openWorldHint`, `destructiveHint` below `delete`) the level can't settle, so it stays the definition's, and unset falls to the spec's defaults, which are the cautious ones.
 
-`redirectToGoogle` mints a random nonce, puts it in the `state` Google hands back and sets it as an `HttpOnly; Secure; SameSite=Lax` cookie, and `/callback` refuses anything where the two disagree. That is what stops an authorization-code injection: an attacker starts a flow of their own and hands the victim the resulting callback URL, and without this the victim's client session ends up bound to the attacker's Google identity.
+## A cookie is what binds a sign-in, and a signature would not
 
-The trap is thinking an HMAC would do instead — `signData` is right there in `src/oauth/workers-oauth-utils.ts`, so the shortcut is available. Signing proves the state is one we minted, and the attacker's state **is** one we minted, obtained by starting a flow themselves. What an attacker cannot do is set a cookie on somebody else's browser, so the cookie is the control.
+Sign-in is split in two (`src/oauth/`). The shell, `createSignInHandler`, owns consent on `/authorize`, the flow cookie, the nonce check, every response, and `completeAuthorization`. An adapter, such as `googleSignIn`, owns only what is the upstream's: `begin` (where to send an approved user) and its steps (how to turn what comes back into an identity). Keep anything security-relevant in the shell, because the next adapter would otherwise have to rederive it.
 
-Three details each fail in a way that looks like something else:
+When a flow starts, the shell mints a random nonce, sends it upstream as the `state`, and seals the nonce, the authorization request and the adapter's data into an `HttpOnly; Secure; SameSite=Lax` cookie, `__Host-mcp-auth-flow`, encrypted with AES-GCM under a key HKDF-derives from `COOKIE_ENCRYPTION_KEY`. Before any step runs, the shell refuses a request whose `state` doesn't match the nonce in this browser's cookie. That stops an authorization-code injection: an attacker starts a flow of their own and hands the victim the resulting callback URL, and without the check the victim's client session ends up bound to the attacker's upstream identity.
 
-- `SameSite=Lax` is required rather than chosen. The return from Google is a cross-site top-level navigation, which `Lax` permits and `Strict` drops — so `Strict` would refuse every sign-in rather than only the forged ones.
-- The `Set-Cookie` has to go on a `Headers` and be `append`ed. `POST /authorize` already carries the approval cookie, and a second `Set-Cookie` key on a plain object literal replaces it rather than accompanying it, so the approval is silently discarded and nothing about the redirect looks wrong.
+The trap is thinking the seal does that job. Sealing proves the record is one we minted, and the attacker's record **is** one we minted, obtained by starting a flow themselves. What an attacker cannot do is set a cookie on somebody else's browser, so the cookie is the control and the seal only keeps its contents honest. The record lives in a cookie rather than KV because `/authorize` is open to anyone, so KV would mean a write per anonymous visit.
+
+Details that each fail in a way that looks like something else:
+
+- `SameSite=Lax` is required rather than chosen. The return from Google is a cross-site top-level navigation, which `Lax` permits and `Strict` drops, so `Strict` would refuse every sign-in rather than only the forged ones. The same rule means a POST step is reachable only same-site, which is the intended shape for a page on this origin posting a credential back.
+- The shell builds every response. Cookies go on a `Headers` and are `append`ed: `POST /authorize` already carries the approval cookie, and a second `Set-Cookie` key on a plain object literal replaces it rather than accompanying it. And never `Response.redirect`, whose headers are immutable, so appending a cookie throws. That is why adapters return descriptors (`redirect`, `html`, `finish`, `refuse`) rather than a `Response`.
+- The `__Host-` prefix is part of the control, not decoration. Without it a sibling host on the same parent domain can set the cookie with `Domain=` and end or replace this browser's flow. The approved-clients cookie carries the prefix for the same reason.
 - A missing cookie is fatal, and that is the deliberate cost. The alternative is a check that is decorative, since the attack's ordinary shape is a browser presenting no cookie at all.
+- The sealed cookie must stay under a browser's 4 KB limit, which browsers enforce by dropping the cookie silently. `sealFlow` refuses past that, so an adapter keeping too much data fails at the step that added it, not later as a nonce mismatch.
 
-`/callback` cannot restart the flow to soften that: restarting means calling `redirectToGoogle` directly, and `GET /authorize` only reaches that after the approval gate — so a restart skips consent and inverts the attack rather than fixing it.
+A step cannot restart the flow to soften the missing-cookie cost: restarting means calling `begin` directly, and `GET /authorize` only reaches that after the approval gate, so a restart skips consent and inverts the attack rather than fixing it.
+
+The shell writes props as an envelope, `{ user: { id, label }, upstream }`, so whoever reads them finds the signed-in user in one place whatever the upstream. `createMcpWorker` answers a grant without the envelope with an `invalid_token` 401, so a client holding a grant from before the envelope signs in again rather than reaching a tool. A future reshape of the envelope should add a version field rather than a second shape test.
 
 ## The transport
 
@@ -57,6 +71,8 @@ App identity enters through options instead: `label` prefixes the error messages
 ## Dependency policy
 
 Everything whose types or instances cross the boundary is a peer, never a dependency; zod and `@modelcontextprotocol/server` required, `agents`, `hono` and the oauth-provider optional. All five are duplicated in devDependencies so this repo's own tests run. The two-zod hazard and the resulting never-`pnpm link` verification rule are documented in the README — the B-gate shape is `pnpm pack` plus a tarball install into the consumer.
+
+The server peer starts at 2.3.0, the first release with `maxToolInputElements`, because the factory's default limit is the package's answer to GHSA-46jr-4wx8-v453 and an older server would ignore it silently. `agents` pins its server peer to one exact version, so this repo and its consumers carry a `peerDependencyRules` allowance for the server they actually run; the comment on it in `pnpm-workspace.yaml` has the detail.
 
 `@cloudflare/workers-types` is a devDependency only, wired through `tsconfig.json` as `@cloudflare/workers-types/latest` (the bare entrypoint is the oldest compatibility date and predates `Headers.getSetCookie`). The emitted d.ts refers to `Request`, `Response`, `Headers` and `ExecutionContext` as bare globals, which resolve against the consumer's own generated types — the package forces nothing ambient on consumers. The root `env.d.ts` plays the consumer's generated-`Env` role for the lifted OAuth tests and sits outside `src/` so the build never sees it.
 

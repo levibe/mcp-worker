@@ -80,14 +80,35 @@ export const coverageThresholds = {
 	// 80/74/83 (statements/branches/functions) when those tests landed; the uncovered
 	// remainder is the parked _encodeState and error arms nothing well-formed constructs.
 	'src/oauth/workers-oauth-utils.ts': { statements: 79, branches: 72, functions: 83 },
-	// It pins 100 on branches, which it could not do while the "what did this throw" ternary
-	// was written out at each of five catch sites: `atob`, `JSON.parse` and `btoa` all throw
-	// real Errors, so four of those five pairs had an arm nothing could reach. Behind one
-	// `reasonFor` helper there is a single pair, and the provider stub throwing a bare string
-	// covers it. Do not read the 100 as every path being exercised — see the note on
-	// POST /authorize in the test file, where the module mock makes coverage report a guarded
-	// and an unguarded route identically.
-	'src/oauth/google-handler.ts': {
+	// The Google adapter's gates (verified email, hosted domain, exact-address allowlist) are each
+	// an access control, and every branch of them is a decision about who gets in.
+	'src/oauth/google-sign-in.ts': {
+		statements: 100,
+		branches: 100,
+		functions: 100,
+		lines: 100,
+	},
+	// The shell owns the nonce check, the flow record and every fixed-message answer, for every
+	// adapter at once, so a branch lost here is a guarantee lost everywhere. Do not read the 100 as
+	// every path being exercised — see the note on POST /authorize, where the approval module is
+	// mocked and coverage reports a guarded and an unguarded route identically.
+	'src/oauth/sign-in-handler.ts': {
+		statements: 100,
+		branches: 100,
+		functions: 100,
+		lines: 100,
+	},
+	// Which refusal each refresh failure becomes decides whether a user keeps their connection
+	// (temporarily_unavailable) or is sent back through sign-in with the grant revoked
+	// (invalid_grant), so every arm is a decision a client acts on.
+	'src/oauth/token-exchange.ts': {
+		statements: 100,
+		branches: 100,
+		functions: 100,
+		lines: 100,
+	},
+	// The seal: each refusal here is a way a record an attacker shaped could otherwise reach a step.
+	'src/oauth/flow-cookie.ts': {
 		statements: 100,
 		branches: 100,
 		functions: 100,

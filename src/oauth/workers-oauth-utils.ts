@@ -8,9 +8,12 @@ import type { ClientInfo } from '@cloudflare/workers-oauth-provider' // Adjust p
 // from `unknown` rather than upstream's `any`s, so it holds the same `no-explicit-any: error`
 // as the rest of the package.
 import { decodeBase64Json, decodeBase64Utf8, encodeBase64Json, encodeBase64Utf8 } from './base64'
+import { NO_FRAMING_HEADERS } from './framing'
 import { isRecord } from './narrow'
 
-const COOKIE_NAME = 'mcp-approved-clients'
+// `__Host-` makes the browser refuse this cookie unless it is Secure, Path=/ and carries no
+// Domain, so a sibling host under the same registrable domain cannot plant one of its own.
+const COOKIE_NAME = '__Host-mcp-approved-clients'
 const ONE_YEAR_IN_SECONDS = 31536000
 
 // --- Helper Functions ---
@@ -562,9 +565,7 @@ export function renderApprovalDialog(request: Request, options: ApprovalDialogOp
   `
 
 	return new Response(htmlContent, {
-		headers: {
-			'Content-Type': 'text/html; charset=utf-8',
-		},
+		headers: { ...NO_FRAMING_HEADERS, 'Content-Type': 'text/html; charset=utf-8' },
 	})
 }
 
@@ -599,6 +600,17 @@ export async function parseRedirectApproval(
 ): Promise<ParsedApprovalResult> {
 	if (request.method !== 'POST') {
 		throw new Error('Invalid request method. Expected POST.')
+	}
+
+	// The approval must come from our own dialog, and the Origin header is what says so. Nothing in
+	// the form proves it: the state is unsigned base64 that any page can write, so without this a
+	// cross-site page can auto-submit an approval for a client it registered itself, collect the
+	// approval cookie on the victim's browser, and ride a silent upstream consent through to a code
+	// sent to its own redirect URI. Browsers send Origin on every POST, so a missing one is refused
+	// too rather than read as "probably fine". Don't give the dialog a `no-referrer` policy: under
+	// it the browser sends `Origin: null` even on a same-origin POST, and every approval fails.
+	if (request.headers.get('Origin') !== new URL(request.url).origin) {
+		throw new Error('Approval was not submitted from this origin.')
 	}
 
 	let state: Record<string, unknown> & { oauthReqInfo?: unknown }

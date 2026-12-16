@@ -7,7 +7,7 @@ import {
 	renderApprovalDialog,
 } from './workers-oauth-utils'
 
-const COOKIE_NAME = 'mcp-approved-clients'
+const COOKIE_NAME = '__Host-mcp-approved-clients'
 const SECRET = 'test-cookie-secret'
 
 /**
@@ -140,6 +140,19 @@ describe('clientIdAlreadyApproved', () => {
 	})
 })
 
+describe('renderApprovalDialog framing', () => {
+	it('refuses to be framed', () => {
+		const response = renderApprovalDialog(new Request('https://mcp.example.com/authorize'), {
+			client: { clientId: 'test-client' } as ClientInfo,
+			server: { name: 'Test Server' },
+			state: { oauthReqInfo: { clientId: 'test-client' } },
+		})
+
+		expect(response.headers.get('Content-Security-Policy')).toBe("frame-ancestors 'none'")
+		expect(response.headers.get('X-Frame-Options')).toBe('DENY')
+	})
+})
+
 // #3. These fields are rendered into `href` and `src` attributes. `sanitizeHtml` escapes
 // `&<>"'`, none of which a dangerous scheme needs, so `javascript:` used to reach the page
 // untouched and ran on this worker's own origin when clicked. `/register` is public and ran
@@ -229,13 +242,27 @@ describe('renderApprovalDialog state encoding', () => {
 })
 
 /** The POST /authorize form submission exactly as the approval dialog produces it. */
-const approvalRequest = (state: unknown): Request =>
+const approvalRequest = (state: unknown, origin: string | null = 'https://example.com'): Request =>
 	new Request('https://example.com/authorize', {
 		method: 'POST',
 		body: new URLSearchParams({ state: encodeBase64Json(state) }),
+		headers: origin === null ? {} : { Origin: origin },
 	})
 
 describe('parseRedirectApproval', () => {
+	// The CSRF control on consent: a cross-site page can write any state it likes, so the only
+	// thing that ties a submission to our dialog is the Origin the browser attaches.
+	it.each([
+		['another site', 'https://attacker.example'],
+		['no Origin at all', null],
+	])('refuses an approval from %s', async (_label, origin) => {
+		const state = { oauthReqInfo: { clientId: 'client-a' } }
+
+		await expect(parseRedirectApproval(approvalRequest(state, origin), SECRET)).rejects.toThrow(
+			'Approval was not submitted from this origin.',
+		)
+	})
+
 	// #6 pins the one deliberate divergence from the vendored original, which accepted any
 	// truthy clientId here. A non-string one is not odd-but-usable, it is poison: it would be
 	// written into the approval list, and getApprovedClientsFromCookie discards any list

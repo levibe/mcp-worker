@@ -6,9 +6,43 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## [Unreleased]
 
+### Added
+
+- `serverOptions` and `handlerOptions` on `createMcpWorker`, passed to `McpServer` and `createMcpHandler`. See the README's "Server and handler options" section.
+- Registered tools carry MCP annotations: `readOnlyHint` from the tool's level, `destructiveHint: true` on a `delete`, and any other hints from an optional `annotations` on the definition. See the README's "Tool annotations" section.
+
+### Changed
+
+- **Breaking:** requires `@modelcontextprotocol/server` 2.3.0 or later. `agents` 0.20 still pins 2.0.0, so allow your version in `peerDependencyRules`; see the README.
+- **Breaking:** a tool call whose arguments hold more than 10,000 array elements and object members answers `isError` without running the tool. Set `serverOptions.maxToolInputElements` to raise the limit, or `Infinity` to turn it off.
+
 ### Fixed
 
 - RFC 9728 protected-resource metadata is served only for the routes the worker mounts; every other path under `/.well-known/oauth-protected-resource`, the path-less document included, answers 404. A deployment that mounts `/` still gets the path-less document.
+
+## [0.5.0] - 2026-12-15
+
+### Added
+
+- Sign-in adapters: `createSignInHandler` runs consent, a sealed per-flow cookie and the nonce check around an adapter's own steps, and `googleSignIn` is the first adapter. See the README's "Sign-in" section.
+- Optional `refresh` on a sign-in adapter, run at every code and refresh-token exchange to refresh or split the grant's upstream props. Throwing `SignInExpired` revokes the grant and answers `invalid_grant`; any other throw answers `temporarily_unavailable`. See the README's "Refresh" section.
+- Optional `accessTokenTTL` on `createMcpWorker`, and on a `refresh` result for that exchange's token alone.
+- `SignInAdapter` takes an optional third type parameter for what an access token carries, which `createClient` receives; it defaults to the grant's props.
+- `createClient` receives the grant's props as a second argument, so a client can act as the signed-in user instead of a shared credential.
+
+### Changed
+
+- **Breaking:** `createMcpWorker` requires `signIn` and infers its type arguments; `requireAllowedEmails` moves into `googleSignIn`. The README's upgrade section has the steps.
+- **Breaking:** a grant's props are an envelope, `{ user: { id, label }, upstream }`. Grants issued before the upgrade answer `invalid_token`, so their users sign in again once.
+- The OAuth `state` is a bare nonce; the authorization request travels in an encrypted `__Host-mcp-auth-flow` cookie instead.
+- Sign-in cookies carry the `__Host-` prefix. Sign-ins in progress at upgrade fail once, and approved clients see the approval dialog once more.
+- Every response from the sign-in routes refuses to be framed.
+- `POST /authorize` refuses an approval whose `Origin` isn't the server's own.
+- Failed Google calls answer a fixed message and log the status instead of Google's response body.
+
+### Removed
+
+- `createGoogleHandler`, `GoogleHandlerEnv` and `Props`. Use `googleSignIn` and `GoogleProps`.
 
 ## [0.4.1] - 2026-08-24
 

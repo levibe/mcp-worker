@@ -1,7 +1,25 @@
-export { createGoogleHandler } from './google-handler'
-export type { GoogleHandlerEnv, GoogleHandlerOptions, GoogleHandlerSecrets } from './google-handler'
+export { createSignInHandler, SignInExpired } from './sign-in-handler'
+export type {
+	GrantProps,
+	SignInAdapter,
+	SignInBeginResult,
+	SignInBindings,
+	SignInContext,
+	SignInGrant,
+	SignInHandlerOptions,
+	SignInIdentity,
+	SignInPage,
+	SignInRefreshInput,
+	SignInRefreshResult,
+	SignInRefusal,
+	SignInSecrets,
+	SignInStep,
+	SignInStepInput,
+	SignInStepResult,
+} from './sign-in-handler'
+export { googleSignIn } from './google-sign-in'
+export type { GoogleHandlerSecrets, GoogleProps, GoogleSignInOptions } from './google-sign-in'
 export { fetchUpstreamAuthToken, getUpstreamAuthorizeUrl } from './upstream'
-export type { Props } from './upstream'
 export {
 	clientIdAlreadyApproved,
 	parseRedirectApproval,

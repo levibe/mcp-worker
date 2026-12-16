@@ -1,3 +1,5 @@
+import { isRecord } from './narrow'
+
 export function getUpstreamAuthorizeUrl({
 	upstreamUrl,
 	clientId,
@@ -57,7 +59,11 @@ export async function fetchUpstreamAuthToken({
 		method: 'POST',
 	})
 	if (!resp.ok) {
-		console.log(await resp.text())
+		// The OAuth `error` code is enough to tell a redirect_uri_mismatch from an invalid_grant, and
+		// it is all of the body that reaches the log: the rest is upstream text the log would outlive.
+		const body: unknown = await resp.json().catch(() => undefined)
+		const code = isRecord(body) && typeof body.error === 'string' ? body.error : 'no error code'
+		console.warn(`Token exchange answered ${resp.status} (${code})`)
 		return [null, new Response('Failed to fetch access token', { status: 500 })]
 	}
 
@@ -70,14 +76,4 @@ export async function fetchUpstreamAuthToken({
 		return [null, new Response('Missing access token', { status: 400 })]
 	}
 	return [body.access_token, null]
-}
-
-// Context from the auth process, encrypted into the access token by OAuthProvider and
-// readable inside a tool through getMcpAuthContext(). Nothing reads it today — the Zendesk
-// credentials come from `env`, not from the signed-in user — so this describes what the
-// token carries rather than something the server currently acts on.
-export type Props = {
-	name: string
-	email: string
-	accessToken: string
 }

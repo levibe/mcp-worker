@@ -1,18 +1,21 @@
 /**
  * `/callback` is a public, unauthenticated endpoint, and every value it reads arrives through
  * the user's browser. Most of what is asserted here is therefore about what it refuses: a
- * malformed `state` has to come back as a 400 that says one fixed thing, never as the bare 500
- * an unhandled `atob` or `JSON.parse` throw used to produce.
+ * `state` or flow cookie it cannot trust has to come back as a 400 that says one fixed thing,
+ * never as a bare 500.
  *
- * The whole handler is driven through `GoogleHandler.request(...)` with a stubbed env, which is
- * the same shape a real request takes. Nothing here needs workerd: Google is reached through
- * the global `fetch` these tests stub, and the OAuth provider is an object on that env.
+ * The Google adapter is driven through the shell it runs in, `createSignInHandler`, with a
+ * stubbed env — the same shape a real request takes. Nothing here needs workerd: Google is
+ * reached through the global `fetch` these tests stub, and the OAuth provider is an object on
+ * that env. What is the shell's alone (steps in general, record tampering, descriptors) is
+ * pinned in sign-in-handler.test.ts; what is here is the Google flow end to end.
  */
 
 import { beforeEach, describe, expect, it, vi, type Mock } from 'vitest'
 import type { AuthRequest, OAuthHelpers } from '@cloudflare/workers-oauth-provider'
-import { createGoogleHandler } from './google-handler'
-import { decodeBase64Json, encodeBase64Json } from './base64'
+import { googleSignIn } from './google-sign-in'
+import { createSignInHandler } from './sign-in-handler'
+import { FLOW_COOKIE, flowExpiry, openFlow, sealFlow } from './flow-cookie'
 import {
 	clientIdAlreadyApproved,
 	parseRedirectApproval,
@@ -30,13 +33,13 @@ vi.mock('./workers-oauth-utils', () => ({
 	renderApprovalDialog: vi.fn(),
 }))
 
+const approvalDialog = {
+	name: 'Momentum Zendesk MCP',
+	description: 'Secure access to Zendesk APIs through Model Context Protocol.',
+}
+
 /** The generic flow bound to a fixture identity, the way a consumer's deployment binds it. */
-const GoogleHandler = createGoogleHandler({
-	server: {
-		name: 'Momentum Zendesk MCP',
-		description: 'Secure access to Zendesk APIs through Model Context Protocol.',
-	},
-})
+const GoogleHandler = createSignInHandler(googleSignIn(), { approvalDialog })
 
 const authRequest: AuthRequest = {
 	responseType: 'code',
@@ -46,18 +49,36 @@ const authRequest: AuthRequest = {
 	state: 'client-state',
 }
 
+const SECRET = 'test-cookie-secret'
+
 /**
- * The nonce binding a state to the browser that started the flow, and the cookie carrying it.
+ * The nonce binding a state to the browser that started the flow. The state is the nonce and
+ * nothing else; the authorization request rides in the sealed flow cookie.
  *
  * A fixed value rather than a real UUID, because what the tests exercise is whether the two
  * halves are compared, not how the nonce was generated. The one test that cares about the
  * generation asserts the two agree rather than pinning a value.
  */
 const NONCE = 'test-nonce-3f2a'
-const NONCE_COOKIE = `mcp-auth-nonce=${NONCE}`
+const validState = NONCE
 
-/** The state exactly as redirectToGoogle mints it, nonce included. */
-const validState = btoa(JSON.stringify({ ...authRequest, nonce: NONCE }))
+/** A flow cookie as /authorize would have set it, sealed under the test secret. */
+const flowCookieFor = async (nonce = NONCE, request: object = authRequest) =>
+	`${FLOW_COOKIE}=${await sealFlow(
+		{ nonce, request: { ...request }, data: {}, expiresAt: flowExpiry() },
+		SECRET,
+	)}`
+
+/** The flow cookie a response set, opened back into its record. */
+const flowRecordFrom = (response: Response) => {
+	const cookie = response.headers
+		.getSetCookie()
+		.find((value) => value.startsWith(`${FLOW_COOKIE}=`))!
+	return openFlow(cookie.slice(FLOW_COOKIE.length + 1).split(';')[0], SECRET)
+}
+
+/** The cookie matching `validState`, minted fresh per test in the top-level beforeEach. */
+let validCookie: string
 
 /** What lookupClient hands the approval dialog to name the client asking. */
 const clientInfo = {
@@ -80,7 +101,7 @@ const testEnv = (overrides: Record<string, unknown> = {}) =>
 	({
 		GOOGLE_CLIENT_ID: 'test-google-client-id',
 		GOOGLE_CLIENT_SECRET: 'test-google-client-secret',
-		COOKIE_ENCRYPTION_KEY: 'test-cookie-secret',
+		COOKIE_ENCRYPTION_KEY: SECRET,
 		ZENDESK_SUBDOMAIN: 'example',
 		ZENDESK_EMAIL: 'service-account@example.com',
 		ZENDESK_API_TOKEN: 'test-zendesk-token',
@@ -96,7 +117,7 @@ const testEnv = (overrides: Record<string, unknown> = {}) =>
 const callback = (
 	query: Record<string, string>,
 	env = testEnv(),
-	cookie: string | null = NONCE_COOKIE,
+	cookie: string | null = validCookie,
 ) =>
 	GoogleHandler.request(
 		`/callback?${new URLSearchParams(query).toString()}`,
@@ -120,7 +141,8 @@ const approve = (env = authorizeEnv(), origin = workerOrigin) =>
 /** The Google consent URL a 302 points at, ready to be read parameter by parameter. */
 const googleUrl = (response: Response) => new URL(response.headers.get('location') ?? '')
 
-beforeEach(() => {
+beforeEach(async () => {
+	validCookie = await flowCookieFor()
 	completeAuthorization = vi.fn(async () => ({
 		redirectTo: 'https://client.example.com/oauth/callback?code=granted',
 	}))
@@ -147,32 +169,31 @@ beforeEach(() => {
 })
 
 describe('GET /callback', () => {
+	it('refuses framing on an error page too, not only the dialog', async () => {
+		const response = await callback({})
+
+		expect(response.status).toBe(400)
+		expect(response.headers.get('Content-Security-Policy')).toBe("frame-ancestors 'none'")
+		expect(response.headers.get('X-Frame-Options')).toBe('DENY')
+	})
+
 	describe('a state it cannot trust', () => {
 		beforeEach(() => {
-			// The base64 and JSON cases log their real reason. Silenced so a passing run stays
-			// readable; the test below asserts on what that log actually carries.
+			// The mismatch and the unopenable cookie log their real reason. Silenced so a passing
+			// run stays readable; the test below asserts on what that log actually carries.
 			vi.spyOn(console, 'warn').mockImplementation(() => {})
 		})
 
-		// Every entry below reached `atob` or `JSON.parse` unguarded before, so each was a 500
-		// anyone could produce by hand. Asserting the body as well as the status is what proves
-		// the handler answered rather than Hono's onError catching a throw on its way out —
-		// an escaping exception reads as 500 'Internal Server Error', not 400 'Invalid state'.
+		// Asserting the body as well as the status is what proves the handler answered rather than
+		// Hono's onError catching a throw on its way out — an escaping exception reads as 500
+		// 'Internal Server Error', not 400 'Invalid state'.
 		it.each([
 			['the parameter is absent', undefined],
 			['the parameter is empty', ''],
-			['it is not valid base64', 'not-valid-base64!!'],
-			['it is base64 but not JSON', btoa('not json at all')],
-			['it decodes to JSON null', btoa('null')],
-			['it decodes to a bare number', btoa('7')],
-			['it decodes to a bare string', btoa('"a string"')],
-			// `isRecord` tests only that the value is a non-null object, so an array satisfies it
-			// and the clientId check is what turns this one away. Worth a row of its own: tighten
-			// `isRecord` or reorder the checks and this is the case that moves.
-			['it decodes to an array', btoa('[]')],
-			['it parses but carries no clientId', btoa(JSON.stringify({ scope: ['profile'] }))],
-			['its clientId is not a string', btoa(JSON.stringify({ ...authRequest, clientId: 7 }))],
-			['its clientId is empty', btoa(JSON.stringify({ ...authRequest, clientId: '' }))],
+			['it is not the nonce this browser holds', 'someone-elses-nonce'],
+			// The state used to carry the whole authorization request as base64 JSON. One minted
+			// before the record moved into the cookie is refused like any other stranger's.
+			['it is a state minted in the old format', btoa(JSON.stringify(authRequest))],
 		])('answers 400 when %s', async (_label, state) => {
 			const response = await callback(state === undefined ? { code: 'g' } : { state, code: 'g' })
 
@@ -181,58 +202,42 @@ describe('GET /callback', () => {
 		})
 
 		it('never reaches Google with a state it rejected', async () => {
-			await callback({ state: 'not-valid-base64!!', code: 'google-code' })
+			await callback({ state: 'someone-elses-nonce', code: 'google-code' })
 
 			expect(googleFetch).not.toHaveBeenCalled()
 			expect(completeAuthorization).not.toHaveBeenCalled()
 		})
 
-		// Same split as the catch around parseAuthRequest on /authorize: the caller is
-		// unauthenticated, so the reason goes to the log and the response stays a fixed string.
-		// Relaying the decoder's own text would tell a prober which of the three steps it broke.
-		it('logs the real decode failure without relaying it to the caller', async () => {
+		// The caller is unauthenticated, so the reason goes to the log and the response stays a
+		// fixed string. Relaying the decrypt failure would tell a prober what it managed to break.
+		it('logs a flow cookie it cannot open without relaying the reason', async () => {
 			const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
 
-			const response = await callback({ state: btoa('not json at all'), code: 'google-code' })
+			const response = await callback(
+				{ state: validState, code: 'google-code' },
+				testEnv(),
+				`${FLOW_COOKIE}=not-a-sealed-record`,
+			)
 
 			expect(warn).toHaveBeenCalledWith(
-				'Callback state could not be decoded:',
+				'The flow cookie could not be opened:',
 				expect.stringMatching(/./),
 			)
 			await expect(response.text()).resolves.toBe('Invalid state')
 		})
 	})
 
-	// Both halves of the pair moved together in #74, so what /callback reads is what
-	// redirectToGoogle now mints — UTF-8 base64 — plus whatever the old encoder minted before
-	// the deploy and left in flight or sitting in a browser. The decoder is shared with the
-	// approval cookie, whose one-year Max-Age is why the legacy path is permanent rather than
-	// a migration window; these drive both formats through the callback's own decode.
-	describe('a state carrying more than ASCII', () => {
-		it('completes a flow whose state carries text bare btoa refused', async () => {
-			const state = encodeBase64Json({ ...authRequest, state: 'Āé😀', nonce: NONCE })
+	// The authorization request travels in the sealed record now, so text the old base64 state
+	// could not carry rides through intact — the cookie is JSON in UTF-8 under encryption.
+	it('completes a flow whose request carries text beyond Latin-1', async () => {
+		const cookie = await flowCookieFor(NONCE, { ...authRequest, state: 'Āé😀' })
 
-			const response = await callback({ state, code: 'google-code' })
+		const response = await callback({ state: validState, code: 'google-code' }, testEnv(), cookie)
 
-			expect(response.status).toBe(302)
-			expect(completeAuthorization).toHaveBeenCalledWith(
-				expect.objectContaining({ request: expect.objectContaining({ state: 'Āé😀' }) }),
-			)
-		})
-
-		// Latin-1 is the only non-ASCII the old encoder could write — it threw on everything
-		// above U+00FF — and its single bytes are invalid UTF-8, so this is the case that
-		// exercises the fallback rather than agreeing with the new format byte for byte.
-		it('still reads a state the old bare-btoa encoder minted', async () => {
-			const legacy = btoa(JSON.stringify({ ...authRequest, state: 'café', nonce: NONCE }))
-
-			const response = await callback({ state: legacy, code: 'google-code' })
-
-			expect(response.status).toBe(302)
-			expect(completeAuthorization).toHaveBeenCalledWith(
-				expect.objectContaining({ request: expect.objectContaining({ state: 'café' }) }),
-			)
-		})
+		expect(response.status).toBe(302)
+		expect(completeAuthorization).toHaveBeenCalledWith(
+			expect.objectContaining({ request: expect.objectContaining({ state: 'Āé😀' }) }),
+		)
 	})
 
 	it('answers 400 when the code is missing', async () => {
@@ -249,13 +254,15 @@ describe('GET /callback', () => {
 		// something bad. Here the caller sent nothing wrong at all — Google refused us — so the
 		// status reports the dependency instead of blaming the request.
 		it('answers 500 when the token exchange fails', async () => {
-			vi.spyOn(console, 'log').mockImplementation(() => {})
-			tokenResponse = () => new Response('invalid_grant', { status: 400 })
+			vi.spyOn(console, 'warn').mockImplementation(() => {})
+			tokenResponse = () =>
+				Response.json({ error: 'invalid_grant', error_description: 'Bad Request' }, { status: 400 })
 
 			const response = await callback({ state: validState, code: 'google-code' })
 
 			expect(response.status).toBe(500)
 			await expect(response.text()).resolves.toBe('Failed to fetch access token')
+			expect(console.warn).toHaveBeenCalledWith('Token exchange answered 400 (invalid_grant)')
 			expect(completeAuthorization).not.toHaveBeenCalled()
 		})
 
@@ -269,12 +276,15 @@ describe('GET /callback', () => {
 		})
 
 		it('answers 500 when the user info request fails', async () => {
+			vi.spyOn(console, 'warn').mockImplementation(() => {})
 			userinfoResponse = () => new Response('token expired', { status: 401 })
 
 			const response = await callback({ state: validState, code: 'google-code' })
 
 			expect(response.status).toBe(500)
-			await expect(response.text()).resolves.toContain('Failed to fetch user info')
+			// Fixed, and Google's text reaches neither the caller nor the log: only the status is logged.
+			await expect(response.text()).resolves.toBe('Failed to fetch user info')
+			expect(console.warn).toHaveBeenCalledWith('Google userinfo answered 401')
 			expect(completeAuthorization).not.toHaveBeenCalled()
 		})
 	})
@@ -667,15 +677,14 @@ describe('GET /callback', () => {
 
 	describe('requireAllowedEmails', () => {
 		/** The same fixture identity, stated strict: a blank allowlist is an outage here. */
-		const StrictHandler = createGoogleHandler({
-			server: { name: 'Momentum Zendesk MCP' },
-			requireAllowedEmails: true,
+		const StrictHandler = createSignInHandler(googleSignIn({ requireAllowedEmails: true }), {
+			approvalDialog: { name: 'Momentum Zendesk MCP' },
 		})
 
 		const strictCallback = (env = testEnv()) =>
 			StrictHandler.request(
 				`/callback?${new URLSearchParams({ state: validState, code: 'google-code' }).toString()}`,
-				{ headers: { cookie: NONCE_COOKIE } },
+				{ headers: { cookie: validCookie } },
 				env,
 			)
 
@@ -737,15 +746,32 @@ describe('GET /callback', () => {
 		// it — unset ALLOWED_EMAILS admitting anyone is pinned in the ALLOWED_EMAILS block.
 	})
 
+	it('labels the grant with the address when Google omits the name', async () => {
+		userinfoResponse = () =>
+			Response.json({ verified_email: true, id: 'google-user-1', email: 'ada@example.com' })
+
+		const response = await callback({ state: validState, code: 'google-code' })
+
+		expect(response.status).toBe(302)
+		expect(completeAuthorization).toHaveBeenCalledWith(
+			expect.objectContaining({ metadata: { label: 'ada@example.com' } }),
+		)
+		// The label falls back; the props say only what Google said.
+		expect(completeAuthorization.mock.calls[0][0].props.upstream.name).toBeUndefined()
+	})
+
 	it('completes the authorization and redirects the client back to its own callback', async () => {
 		const response = await callback({ state: validState, code: 'google-code' })
 
 		expect(completeAuthorization).toHaveBeenCalledWith({
 			metadata: { label: 'Ada Lovelace' },
 			props: {
-				accessToken: 'google-access-token',
-				email: 'ada@example.com',
-				name: 'Ada Lovelace',
+				user: { id: 'google-user-1', label: 'Ada Lovelace' },
+				upstream: {
+					accessToken: 'google-access-token',
+					email: 'ada@example.com',
+					name: 'Ada Lovelace',
+				},
 			},
 			request: authRequest,
 			scope: authRequest.scope,
@@ -776,10 +802,11 @@ describe('GET /callback', () => {
 	 */
 	describe('the nonce binding the state to this browser', () => {
 		it('refuses a state whose nonce does not match the cookie', async () => {
+			vi.spyOn(console, 'warn').mockImplementation(() => {})
 			const response = await callback(
 				{ state: validState, code: 'google-code' },
 				testEnv(),
-				'mcp-auth-nonce=a-different-browser',
+				await flowCookieFor('a-different-browser'),
 			)
 
 			expect(response.status).toBe(400)
@@ -791,19 +818,8 @@ describe('GET /callback', () => {
 		// flow, so it has nothing to present. It is also what a user with cookies blocked looks
 		// like, which is the cost of the check being real rather than decorative.
 		it('refuses a state when the browser presents no cookie at all', async () => {
+			vi.spyOn(console, 'warn').mockImplementation(() => {})
 			const response = await callback({ state: validState, code: 'google-code' }, testEnv(), null)
-
-			expect(response.status).toBe(400)
-			expect(completeAuthorization).not.toHaveBeenCalled()
-		})
-
-		// A state minted before this shipped has no nonce, and so cannot be told apart from one
-		// written by hand. Both are refused. A flow in flight across the deploy is the cost, and
-		// it is seconds to minutes wide.
-		it('refuses a state carrying no nonce at all', async () => {
-			const legacy = btoa(JSON.stringify(authRequest))
-
-			const response = await callback({ state: legacy, code: 'google-code' }, testEnv(), null)
 
 			expect(response.status).toBe(400)
 			expect(completeAuthorization).not.toHaveBeenCalled()
@@ -813,6 +829,7 @@ describe('GET /callback', () => {
 			const response = await callback({ state: validState, code: 'google-code' })
 
 			expect(response.status).toBe(302)
+			expect(response.headers.get('set-cookie')).toContain(`${FLOW_COOKIE}=;`)
 			expect(response.headers.get('set-cookie')).toContain('Max-Age=0')
 		})
 
@@ -825,16 +842,6 @@ describe('GET /callback', () => {
 				expect.objectContaining({ request: expect.not.objectContaining({ nonce: NONCE }) }),
 			)
 		})
-	})
-
-	it('refuses a state the server never issued', async () => {
-		const forged = btoa(JSON.stringify({ ...authRequest, clientId: 'someone-elses-client' }))
-
-		const response = await callback({ state: forged, code: 'google-code' })
-
-		expect(response.status).toBe(400)
-		await expect(response.text()).resolves.toBe('Invalid state')
-		expect(completeAuthorization).not.toHaveBeenCalled()
 	})
 })
 
@@ -986,12 +993,10 @@ describe('/authorize', () => {
 			})
 		})
 
-		// The #71 pin inverted. It used to assert a 400 here, recording that bare btoa refused
-		// any code point above U+00FF until something fixed the encoding — #74 is that fix, so
-		// the assertion is now the opposite one: the mint goes through UTF-8 and a caller's own
-		// text redirects like any other approval. Decoding the state back out of the consent
-		// URL is what proves it round-tripped rather than merely failed to throw.
-		it('redirects when the approval carries text bare btoa refused', async () => {
+		// The #71 pin, carried over: a caller's own text beyond Latin-1 redirects like any other
+		// approval. Opening the flow cookie back up is what proves it round-tripped rather than
+		// merely failed to throw.
+		it('redirects when the approval carries text beyond Latin-1', async () => {
 			vi.mocked(parseRedirectApproval).mockResolvedValue({
 				state: { oauthReqInfo: { ...authRequest, state: 'Āé😀' } },
 				headers: {},
@@ -1000,16 +1005,16 @@ describe('/authorize', () => {
 			const response = await approve()
 
 			expect(response.status).toBe(302)
-			const url = googleUrl(response)
-			expect(url.hostname).toBe('accounts.google.com')
-			expect(decodeBase64Json(url.searchParams.get('state')!)).toMatchObject({ state: 'Āé😀' })
+			expect(googleUrl(response).hostname).toBe('accounts.google.com')
+			const record = await flowRecordFrom(response)
+			expect(record.request).toMatchObject({ state: 'Āé😀' })
 		})
 
 		// What is left for the guard is a backstop. Nothing parseRedirectApproval can decode out
 		// of a form makes JSON.stringify throw, so driving the catch takes a value JSON refuses
 		// outright — and that is the point of keeping the test: whatever manages to throw at the
-		// mint next, the answer has to be this 400, never the bare 500 this route once produced.
-		it('answers 400 when the approval cannot be encoded as state at all', async () => {
+		// seal next, the answer has to be this 400, never a bare 500.
+		it('answers 400 when the approval cannot be sealed into the flow cookie', async () => {
 			const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
 			vi.mocked(parseRedirectApproval).mockResolvedValue({
 				state: { oauthReqInfo: { ...authRequest, state: BigInt(1) } },
@@ -1021,7 +1026,7 @@ describe('/authorize', () => {
 			expect(response.status).toBe(400)
 			await expect(response.text()).resolves.toBe('Invalid request')
 			expect(warn).toHaveBeenCalledWith(
-				'The authorization request could not be encoded as state:',
+				'The authorization request from client test-client could not be sealed into the flow cookie:',
 				expect.stringMatching(/./),
 			)
 		})
@@ -1031,11 +1036,11 @@ describe('/authorize', () => {
 		// asks again. Nothing about the redirect itself would look wrong if it were dropped, so the
 		// assertion on set-cookie is doing work the status and location cannot.
 		//
-		// Two cookies now, and asserting on both is the point rather than thoroughness. This route
-		// is the only one that sets more than one, so it is the only place the nonce could have
+		// Two cookies, and asserting on both is the point rather than thoroughness. This route is
+		// the only one that sets more than one, so it is the only place the flow cookie could have
 		// replaced the approval — which is exactly what an object literal keyed by header name
 		// would have done, silently, while every other assertion here went on passing.
-		it('redirects to Google carrying both the approval cookie and the nonce', async () => {
+		it('redirects to Google carrying both the approval cookie and the flow cookie', async () => {
 			const response = await approve()
 
 			expect(parseRedirectApproval).toHaveBeenCalledWith(expect.any(Request), 'test-cookie-secret')
@@ -1045,7 +1050,7 @@ describe('/authorize', () => {
 			const cookies = response.headers.getSetCookie()
 			expect(cookies).toContain('mcp_approved_clients=signed; Path=/')
 			expect(cookies).toHaveLength(2)
-			expect(cookies.some((cookie) => cookie.startsWith('mcp-auth-nonce='))).toBe(true)
+			expect(cookies.some((cookie) => cookie.startsWith(`${FLOW_COOKIE}=`))).toBe(true)
 		})
 	})
 
@@ -1064,11 +1069,16 @@ describe('/authorize', () => {
 			expect(url.searchParams.get('redirect_uri')).toBe(`${workerOrigin}/callback`)
 			expect(url.searchParams.get('scope')).toBe('email profile')
 			expect(url.searchParams.get('response_type')).toBe('code')
-			// The state carries the authorization request the callback will read back, which is
-			// what makes the two halves of the flow one flow rather than two that happen to
-			// agree. It can no longer be compared to a fixed string, because the nonce in it is
-			// fresh per flow — so the request fields are checked, and the nonce separately below.
-			expect(JSON.parse(atob(url.searchParams.get('state')!))).toMatchObject(authRequest)
+			expect(url.searchParams.get('state')).toMatch(/./)
+		})
+
+		// The authorization request the callback will complete rides in the sealed record, not
+		// the state, which is what makes the two halves of the flow one flow rather than two
+		// that happen to agree.
+		it('seals the authorization request into the flow cookie', async () => {
+			const record = await flowRecordFrom(await authorize())
+
+			expect(record.request).toEqual(authRequest)
 		})
 
 		// The binding itself, asserted as the one fact that matters: the nonce Google is asked to
@@ -1078,14 +1088,14 @@ describe('/authorize', () => {
 		it('mints a nonce that matches the cookie it sets', async () => {
 			const response = await authorize()
 
-			const state = JSON.parse(atob(googleUrl(response).searchParams.get('state')!))
+			const state = googleUrl(response).searchParams.get('state')!
+			const record = await flowRecordFrom(response)
 			const cookie = response.headers
 				.getSetCookie()
-				.find((value) => value.startsWith('mcp-auth-nonce='))!
+				.find((value) => value.startsWith(`${FLOW_COOKIE}=`))!
 
-			expect(typeof state.nonce).toBe('string')
-			expect(state.nonce).not.toHaveLength(0)
-			expect(cookie).toContain(`mcp-auth-nonce=${state.nonce};`)
+			expect(state).not.toHaveLength(0)
+			expect(record.nonce).toBe(state)
 			expect(cookie).toContain('HttpOnly')
 			expect(cookie).toContain('Secure')
 			// Lax rather than Strict, because the return from Google is a cross-site top-level
