@@ -31,13 +31,12 @@ minimumReleaseAgeStrict: true
 # means running a deprecated transport for a week rather than avoiding an
 # unvetted release.
 #
-# `server` has since moved past 2.0.0 (see peerDependencyRules below), so of
-# these only `agents`, which has its own paragraph below, is imported here. The
-# rest are transitive: `client` and the v1 `sdk` are both auto-installed peers
-# of `agents`, and `client` pins `core` exactly. The v1 entry is the surprising one and it is not a
-# leftover — `agents` still carries the deprecated McpAgent next to the
-# stateless handler, and that half is built on v1, so upgrading does not get us
-# off the old SDK. It leaves when McpAgent does.
+# Only `agents` is imported by this package. The rest are transitive: `client`
+# and the v1 `sdk` are both auto-installed peers of `agents`, and `client` pins
+# `core` exactly. The v1 entry is the surprising one and it is not a leftover —
+# `agents` still carries the deprecated McpAgent next to the stateless handler,
+# and that half is built on v1, so upgrading does not get us off the old SDK. It
+# leaves when McpAgent does.
 #
 # `agents` is here for the opposite reason, and it is the trap worth knowing
 # about: ^0.20.0 has no member old enough to pass, but asking for

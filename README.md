@@ -226,11 +226,7 @@ export default createMcpWorker({
 })
 ```
 
-`maxToolInputElements` defaults to 10,000. A tool call whose arguments hold more array elements and object members than that answers `isError` without the tool running. The SDK leaves it unlimited, and validating a large invalid input can exhaust a Worker's memory well inside the 4 MiB body limit (GHSA-46jr-4wx8-v453). Raise it for a tool that takes bulk input; `Infinity` turns it off.
-
-`maxRequestBodySize` applies only to clients on MCP revision 2026-07-28. `agents` serves 2025-era clients through its own compatibility lane, which reads up to 4 MiB whatever you set; `handlerOptions: { legacy: 'reject' }` closes that lane and turns those clients away.
-
-`cacheHints`, `route`, `allowedOriginHostnames` and the auth context have their own options, so `serverOptions` and `handlerOptions` don't take them.
+`maxToolInputElements` defaults to 10,000, where the SDK leaves it unlimited (GHSA-46jr-4wx8-v453): a tool call whose arguments hold more array elements and object members answers `isError` without the tool running. `maxRequestBodySize` reaches only clients on MCP revision 2026-07-28, not those `agents` serves through its 2025-era compatibility lane. The doc comments on both options give the reasoning.
 
 ## Peer dependencies and the two-zod hazard
 
