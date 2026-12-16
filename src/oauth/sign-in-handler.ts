@@ -182,7 +182,9 @@ export interface SignInRefreshInput<TEnv, P> {
  * `upstream` replaces the grant's upstream props from now on, e.g. a rotated refresh token.
  * `accessTokenUpstream` is what this one access token carries instead, so a tool can hold an
  * upstream access token without the grant's refresh token ever reaching it. Absent, the access
- * token carries the grant's (new or unchanged) upstream props.
+ * token carries the grant's (new or unchanged) upstream props. It is typed `P` like the grant's,
+ * so a field it withholds has to be optional in `P`, and `createClient` and tools must treat it
+ * as possibly absent.
  */
 export interface SignInRefreshResult<P> {
 	upstream?: P

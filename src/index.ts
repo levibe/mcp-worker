@@ -231,7 +231,8 @@ export const createMcpWorker = <TEnv extends SignInSecrets, C, P>(
 				)
 			}
 			// The provider types props as unknown because it can't know what sign-in wrote. Past the
-			// envelope check the shell is the only writer, and the upstream half is the adapter's own.
+			// envelope check the shell wrote the envelope, and the upstream half is the adapter's own:
+			// sign-in's props, or the `accessTokenUpstream` its `refresh` split off, both typed `P`.
 			const props = ctx.props as GrantProps<P>
 
 			return createMcpHandler(() => createServer(env, props, resolved.ceilings), {
