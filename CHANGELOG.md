@@ -11,6 +11,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 - Sign-in adapters: `createSignInHandler` runs consent, a sealed per-flow cookie and the nonce check around an adapter's own steps, and `googleSignIn` is the first adapter. See the README's "Sign-in" section.
 - Optional `refresh` on a sign-in adapter, run at every code and refresh-token exchange to refresh or split the grant's upstream props. Throwing `SignInExpired` revokes the grant and answers `invalid_grant`; any other throw answers `temporarily_unavailable`. See the README's "Refresh" section.
 - Optional `accessTokenTTL` on `createMcpWorker`, and on a `refresh` result for that exchange's token alone.
+- `SignInAdapter` takes an optional third type parameter for what an access token carries, which `createClient` receives; it defaults to the grant's props.
 - `createClient` receives the grant's props as a second argument, so a client can act as the signed-in user instead of a shared credential.
 
 ### Changed

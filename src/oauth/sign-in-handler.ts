@@ -124,8 +124,14 @@ export interface SignInStep<TEnv, P> {
  * Members are properties rather than methods on purpose. Method shorthand is checked
  * bivariantly, which would let an adapter that reads `env.GOOGLE_CLIENT_ID` type-check against an
  * `Env` that lacks it; a property's function type is checked strictly.
+ *
+ * `P` is what the grant holds and `A` what an access token carries, which `createClient` and tools
+ * read. They differ only for an adapter whose `refresh` splits an access token off with
+ * `accessTokenUpstream`, e.g. to keep the upstream refresh token out of tools' reach. `P` must
+ * satisfy `A` (typically `A` is a subset of its fields), because an access token issued without
+ * a split carries the grant's props.
  */
-export interface SignInAdapter<TEnv, P> {
+export interface SignInAdapter<TEnv, P extends A, A = P> {
 	/** Runs once the user has approved the client. Usually a redirect upstream. */
 	readonly begin: (c: SignInContext<TEnv>, input: { state: string }) => Awaitable<SignInBeginResult>
 	readonly steps: readonly SignInStep<TEnv, P>[]
@@ -151,7 +157,7 @@ export interface SignInAdapter<TEnv, P> {
 	 */
 	readonly refresh?: (
 		input: SignInRefreshInput<TEnv, P>,
-	) => Awaitable<SignInRefreshResult<P> | void>
+	) => Awaitable<SignInRefreshResult<P, A> | void>
 }
 
 /** The grant a token request is for. */
@@ -182,13 +188,11 @@ export interface SignInRefreshInput<TEnv, P> {
  * `upstream` replaces the grant's upstream props from now on, e.g. a rotated refresh token.
  * `accessTokenUpstream` is what this one access token carries instead, so a tool can hold an
  * upstream access token without the grant's refresh token ever reaching it. Absent, the access
- * token carries the grant's (new or unchanged) upstream props. It is typed `P` like the grant's,
- * so a field it withholds has to be optional in `P`, and `createClient` and tools must treat it
- * as possibly absent.
+ * token carries the grant's (new or unchanged) upstream props.
  */
-export interface SignInRefreshResult<P> {
+export interface SignInRefreshResult<P, A = P> {
 	upstream?: P
-	accessTokenUpstream?: P
+	accessTokenUpstream?: A
 	/**
 	 * How long this exchange's MCP access token lives, in whole seconds, at least 60. Absent, the
 	 * worker's `accessTokenTTL` applies. Keep it no longer than what is left of the upstream access
@@ -276,8 +280,8 @@ const stringFields = (body: Record<string, unknown>): Record<string, string> =>
  * then `completeAuthorization`. Every route answers an unauthenticated caller with a fixed
  * message and logs the real reason, because each of them is reachable by anyone.
  */
-export const createSignInHandler = <TEnv extends SignInSecrets, P>(
-	adapter: SignInAdapter<TEnv, P>,
+export const createSignInHandler = <TEnv extends SignInSecrets, P extends A, A>(
+	adapter: SignInAdapter<TEnv, P, A>,
 	options: SignInHandlerOptions,
 ) => {
 	const seen = new Set<string>()

@@ -40,7 +40,7 @@ export type {
 } from './oauth/sign-in-handler'
 export { SignInExpired } from './oauth/sign-in-handler'
 
-export interface McpWorkerOptions<TEnv extends SignInSecrets, C, P> {
+export interface McpWorkerOptions<TEnv extends SignInSecrets, C, P extends A, A = P> {
 	/** Passed to `new McpServer(...)` — rebuilt per request, never hoisted, by construction. */
 	server: { name: string; version: string; description?: string }
 	toolCategories: Record<string, ToolDefinition<C>[]>
@@ -48,16 +48,17 @@ export interface McpWorkerOptions<TEnv extends SignInSecrets, C, P> {
 	 * How users sign in, e.g. `googleSignIn({ requireAllowedEmails: true })`. Required rather
 	 * than defaulting to Google: a default would have to carry Google's env constraint through
 	 * overloads, and the type errors those produce point nowhere near the cause. The factory infers
-	 * `TEnv` and the props type from here.
+	 * `TEnv` and the props types from here.
 	 */
-	signIn: SignInAdapter<TEnv, P>
+	signIn: SignInAdapter<TEnv, P, A>
 	/**
 	 * Built fresh per request. Must be cheap: configuration only, no connections. `props` is what
 	 * sign-in encrypted into the caller's access token: the signed-in user, plus the adapter's own
 	 * props as `upstream`, so a client that acts as that user (rather than under one shared
-	 * credential from `env`) reads it here.
+	 * credential from `env`) reads it here. Typed as what an access token carries, which is the
+	 * grant's props unless the adapter's `refresh` splits off a narrower `accessTokenUpstream`.
 	 */
-	createClient: (env: TEnv, props: GrantProps<P>) => C
+	createClient: (env: TEnv, props: GrantProps<A>) => C
 	/** Where the raw ceilings config lives, e.g. `(env) => env.TOOL_CEILINGS`. */
 	ceilingsFrom: (env: TEnv) => unknown
 	/**
@@ -157,8 +158,8 @@ export interface McpWorkerOptions<TEnv extends SignInSecrets, C, P> {
  *   called once at the consumer's module scope, so this closure's lifetime is the isolate's.
  *   Two first requests racing can double-log; that is benign and not worth a lock.
  */
-export const createMcpWorker = <TEnv extends SignInSecrets, C, P>(
-	options: McpWorkerOptions<TEnv, C, P>,
+export const createMcpWorker = <TEnv extends SignInSecrets, C, P extends A, A = P>(
+	options: McpWorkerOptions<TEnv, C, P, A>,
 ): OAuthProvider<TEnv> => {
 	let announced = false
 
@@ -180,7 +181,7 @@ export const createMcpWorker = <TEnv extends SignInSecrets, C, P>(
 
 	const createServer = (
 		env: TEnv,
-		props: GrantProps<P>,
+		props: GrantProps<A>,
 		ceilings: ResolvedCeilings['ceilings'],
 	) => {
 		const server = new McpServer(options.server, { cacheHints })
@@ -232,8 +233,8 @@ export const createMcpWorker = <TEnv extends SignInSecrets, C, P>(
 			}
 			// The provider types props as unknown because it can't know what sign-in wrote. Past the
 			// envelope check the shell wrote the envelope, and the upstream half is the adapter's own:
-			// sign-in's props, or the `accessTokenUpstream` its `refresh` split off, both typed `P`.
-			const props = ctx.props as GrantProps<P>
+			// sign-in's props or the `accessTokenUpstream` its `refresh` split off, both an `A`.
+			const props = ctx.props as GrantProps<A>
 
 			return createMcpHandler(() => createServer(env, props, resolved.ceilings), {
 				route: handlerRoute,

@@ -48,7 +48,7 @@ export interface TokenExchangeDeps<TEnv> {
  * and the client cannot tell a dead session from a broken server.
  */
 export const createTokenExchange =
-	<TEnv, P>(adapter: SignInAdapter<TEnv, P>, deps: TokenExchangeDeps<TEnv>) =>
+	<TEnv, P extends A, A>(adapter: SignInAdapter<TEnv, P, A>, deps: TokenExchangeDeps<TEnv>) =>
 	async (
 		options: TokenExchangeCallbackOptions,
 	): Promise<TokenExchangeCallbackResult | undefined> => {
@@ -71,7 +71,7 @@ export const createTokenExchange =
 
 		// Called as a method, the way the shell calls `gate` and `begin`, so an adapter written as a
 		// class keeps its `this`.
-		let result: SignInRefreshResult<P> | void
+		let result: SignInRefreshResult<P, A> | void
 		try {
 			result = await adapter.refresh({
 				env,
@@ -113,7 +113,7 @@ export const createTokenExchange =
 
 		if (!result) return undefined
 		const accessTokenTTL = usableTTL(result.accessTokenTTL)
-		const envelope = (upstream: P | undefined): GrantProps<P> | undefined =>
+		const envelope = <U>(upstream: U | undefined): GrantProps<U> | undefined =>
 			upstream === undefined ? undefined : { user: options.props.user, upstream }
 		return {
 			newProps: envelope(result.upstream),

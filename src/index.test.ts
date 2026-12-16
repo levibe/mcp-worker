@@ -6,10 +6,16 @@
  * this file asserts is exactly what they were handed.
  */
 
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, expectTypeOf, it, vi } from 'vitest'
 import OAuthProvider, { getOAuthApi } from '@cloudflare/workers-oauth-provider'
 import { createMcpHandler } from 'agents/mcp/server'
-import { createMcpWorker, googleSignIn, type McpWorkerOptions, SignInExpired } from './index'
+import {
+	createMcpWorker,
+	googleSignIn,
+	type McpWorkerOptions,
+	type SignInAdapter,
+	SignInExpired,
+} from './index'
 import { toolFactory } from './registry/tool-registry'
 
 vi.mock('@cloudflare/workers-oauth-provider', () => ({
@@ -167,6 +173,39 @@ describe('the ceilings on the request path', () => {
 			.mocked(console.error)
 			.mock.calls.filter(([line]) => String(line).includes('falls closed to read'))
 		expect(refusals).toHaveLength(2)
+	})
+})
+
+// An adapter whose refresh keeps the upstream refresh token on the grant hands tools a narrower
+// shape, and createClient must be typed against that rather than the grant's.
+describe('an adapter that splits its access tokens', () => {
+	type Grant = { accessToken: string; refreshToken: string }
+	type Token = { accessToken: string }
+
+	it('types createClient against what an access token carries', () => {
+		const signIn: SignInAdapter<StubEnv, Grant, Token> = {
+			begin: () => ({ redirect: 'https://upstream.example.com' }),
+			steps: [],
+			refresh: ({ upstream }) => ({ accessTokenUpstream: { accessToken: upstream.accessToken } }),
+		}
+
+		createMcpWorker({
+			server: { name: 'Widget Server', version: '1.0.0' },
+			toolCategories,
+			signIn,
+			createClient: (_env, props) => {
+				expectTypeOf(props.upstream).toEqualTypeOf<Token>()
+				return { kind: 'stub' as const }
+			},
+			ceilingsFrom: (e) => e.TOOL_CEILINGS,
+			approvalDialog: { name: 'Widget MCP' },
+		})
+	})
+
+	it('refuses a token shape the grant does not satisfy', () => {
+		// An access token issued without a split carries the grant's props, so they must fit `A`.
+		// @ts-expect-error Grant has no `scope`
+		expectTypeOf<SignInAdapter<StubEnv, Grant, { scope: string }>>().not.toBeNever()
 	})
 })
 
