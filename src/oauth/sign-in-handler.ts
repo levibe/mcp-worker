@@ -3,6 +3,7 @@ import { type Context, Hono } from 'hono'
 import { getCookie } from 'hono/cookie'
 import { FLOW_COOKIE, FLOW_MAX_AGE_SECONDS, flowCookie, openFlow, sealFlow } from './flow-cookie'
 import type { FlowRecord } from './flow-cookie'
+import { NO_FRAMING_HEADERS } from './framing'
 import { isRecord } from './narrow'
 import {
 	clientIdAlreadyApproved,
@@ -165,10 +166,7 @@ const pageResponse = (page: SignInPage, headers: Headers): Response => {
 		headers.set('location', page.redirect)
 		return new Response(null, { headers, status: 302 })
 	}
-	// A page in a sign-in is the clickjacking shape: a button under someone else's decoy.
-	headers.set('Content-Security-Policy', "frame-ancestors 'none'")
 	headers.set('Content-Type', 'text/html; charset=utf-8')
-	headers.set('X-Frame-Options', 'DENY')
 	return new Response(page.html, { headers, status: 200 })
 }
 
@@ -205,8 +203,7 @@ export const createSignInHandler = <TEnv extends SignInSecrets, P>(
 	// most: nothing on these routes has a reason to be framed.
 	app.use('*', async (c, next) => {
 		await next()
-		c.res.headers.set('Content-Security-Policy', "frame-ancestors 'none'")
-		c.res.headers.set('X-Frame-Options', 'DENY')
+		for (const [name, value] of Object.entries(NO_FRAMING_HEADERS)) c.res.headers.set(name, value)
 	})
 
 	/**
