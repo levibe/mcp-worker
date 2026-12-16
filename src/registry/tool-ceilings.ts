@@ -1,3 +1,4 @@
+import type { ToolAnnotations } from '@modelcontextprotocol/server'
 import { z } from 'zod'
 
 /**
@@ -34,6 +35,22 @@ export type DeclarableLevel = Exclude<ToolLevel, 'activate'>
  * it — a rank would imply a ceiling that permits it, and no ceiling may.
  */
 const LEVEL_ORDER: Record<DeclarableLevel, number> = { read: 0, stage: 1, write: 2, delete: 3 }
+
+/**
+ * The MCP hints each level settles, which registration lays over whatever a definition states.
+ * The level wins because a contradicting hint misleads in the unsafe direction: a write marked
+ * read-only, or a delete marked additive, is one a client may run without asking. `stage` and
+ * `write` leave `destructiveHint` to the definition, since either can overwrite or only add.
+ */
+export const LEVEL_HINTS: Record<
+	DeclarableLevel,
+	Pick<ToolAnnotations, 'readOnlyHint' | 'destructiveHint'>
+> = {
+	read: { readOnlyHint: true },
+	stage: { readOnlyHint: false },
+	write: { readOnlyHint: false },
+	delete: { readOnlyHint: false, destructiveHint: true },
+}
 
 export const isWithinCeiling = (level: DeclarableLevel, ceiling: DeclarableLevel): boolean =>
 	LEVEL_ORDER[level] <= LEVEL_ORDER[ceiling]
