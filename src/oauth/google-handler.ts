@@ -3,6 +3,7 @@ import { type Context, Hono } from 'hono'
 import { getCookie } from 'hono/cookie'
 import { fetchUpstreamAuthToken, getUpstreamAuthorizeUrl, type Props } from './upstream'
 import { decodeBase64Json, encodeBase64Json } from './base64'
+import { NO_FRAMING_HEADERS } from './framing'
 import { isRecord } from './narrow'
 import {
 	clientIdAlreadyApproved,
@@ -109,8 +110,7 @@ export const createGoogleHandler = (options: GoogleHandlerOptions) => {
 	// under a decoy is a smaller target than the Approve button, but nothing here needs to be framed.
 	app.use('*', async (c, next) => {
 		await next()
-		c.res.headers.set('Content-Security-Policy', "frame-ancestors 'none'")
-		c.res.headers.set('X-Frame-Options', 'DENY')
+		for (const [name, value] of Object.entries(NO_FRAMING_HEADERS)) c.res.headers.set(name, value)
 	})
 
 	/**
