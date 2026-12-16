@@ -55,7 +55,6 @@ export const createTokenExchange =
 			})
 		}
 
-		const user = options.props.user
 		let result: Awaited<ReturnType<typeof refresh>>
 		try {
 			result = await refresh({
@@ -92,11 +91,10 @@ export const createTokenExchange =
 		}
 
 		if (!result) return undefined
-		const envelope = (upstream: P): GrantProps<P> => ({ user, upstream })
+		const envelope = (upstream: P | undefined): GrantProps<P> | undefined =>
+			upstream === undefined ? undefined : { user: options.props.user, upstream }
 		return {
-			...(result.upstream !== undefined ? { newProps: envelope(result.upstream) } : {}),
-			...(result.accessTokenUpstream !== undefined
-				? { accessTokenProps: envelope(result.accessTokenUpstream) }
-				: {}),
+			newProps: envelope(result.upstream),
+			accessTokenProps: envelope(result.accessTokenUpstream),
 		}
 	}
