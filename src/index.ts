@@ -153,7 +153,8 @@ export interface McpWorkerOptions<TEnv extends SignInSecrets, C, P extends A, A 
 	/**
 	 * Passed to `createMcpHandler`, e.g. `maxRequestBodySize` or `onerror`. The route and the origin
 	 * allowlist have their own options above (the allowlist's type there refuses a wildcard), and the
-	 * auth context is always the grant's props.
+	 * auth context is always the grant's props. One overlap remains: while `allowedOriginHostnames`
+	 * is unset, a `corsOptions.origin` here also joins the default origin allowlist.
 	 *
 	 * `maxRequestBodySize` reaches only requests on MCP revision 2026-07-28: `agents` answers
 	 * 2025-era requests through a compatibility lane of its own that reads up to the SDK's 4 MiB
