@@ -15,7 +15,12 @@ import {
 	type SignInStepInput,
 	type SignInStepResult,
 } from './sign-in-handler'
-import { clientIdAlreadyApproved, renderApprovalDialog } from './workers-oauth-utils'
+import {
+	clientIdAlreadyApproved,
+	parseApprovalDecision,
+	renderApprovalDialog,
+	renderConsentAgain,
+} from './workers-oauth-utils'
 
 // The approval seam has its own tests next door. Mocked so every flow here starts from an
 // already-approved client and reaches the adapter.
@@ -23,6 +28,7 @@ vi.mock('./workers-oauth-utils', () => ({
 	clientIdAlreadyApproved: vi.fn(),
 	parseApprovalDecision: vi.fn(),
 	renderApprovalDialog: vi.fn(),
+	renderConsentAgain: vi.fn(),
 }))
 
 interface StubEnv {
@@ -64,6 +70,7 @@ const env = () =>
 		COOKIE_ENCRYPTION_KEY: SECRET,
 		OAUTH_PROVIDER: {
 			completeAuthorization,
+			lookupClient: vi.fn(async () => null),
 			parseAuthRequest: vi.fn(async () => authRequest),
 		},
 	}) as unknown as StubEnv & { OAUTH_PROVIDER: OAuthHelpers }
@@ -83,6 +90,20 @@ const startFlow = async (app = handler()) => {
 	const cookie = cookieFrom(response)
 	return { response, cookie, nonce: (await openCookie(cookie)).nonce }
 }
+
+const APPROVAL_COOKIE = '__Host-mcp-approved-clients=signed; Path=/'
+
+/** The consent form's parse answers an approval of `oauthReqInfo`, carrying `fields`. */
+const approving = (fields: { choice?: string } = {}, oauthReqInfo: object = authRequest) =>
+	vi.mocked(parseApprovalDecision).mockResolvedValue({
+		decision: 'approve',
+		headers: { 'Set-Cookie': APPROVAL_COOKIE },
+		state: { oauthReqInfo },
+		...fields,
+	})
+
+const postAuthorize = (app = handler(), environment = env()) =>
+	app.request(`${origin}/authorize`, { method: 'POST', body: new URLSearchParams() }, environment)
 
 const postStep = (
 	app: ReturnType<typeof handler>,
@@ -519,5 +540,226 @@ describe('mounting steps', () => {
 				{ method: 'POST', path: '/callback', run },
 			]),
 		).not.toThrow()
+	})
+})
+
+describe('consent choices', () => {
+	const CHOICES = [
+		{ value: 'google', label: 'Continue with Google' },
+		{ value: 'apple', label: 'Continue with Apple' },
+	]
+	const withChoices = () =>
+		createSignInHandler(adapter(), { approvalDialog: { name: 'Stub MCP', choices: CHOICES } })
+
+	// A bad value would make a button unreachable or post something that compares differently, and
+	// the consumer's module builds the handler, so the deploy is what fails.
+	it.each([
+		['an empty list', []],
+		['an uppercase value', [{ value: 'Google', label: 'G' }]],
+		[
+			'a repeated value',
+			[
+				{ value: 'a', label: 'A' },
+				{ value: 'a', label: 'B' },
+			],
+		],
+		['an empty value', [{ value: '', label: 'Nothing' }]],
+	])('refuses %s when the handler is built', (_label, choices) => {
+		expect(() =>
+			createSignInHandler(adapter(), { approvalDialog: { name: 'Stub MCP', choices } }),
+		).toThrow(TypeError)
+	})
+
+	it('hands begin the choice the approval named', async () => {
+		approving({ choice: 'apple' })
+
+		const response = await postAuthorize(withChoices())
+
+		expect(response.status).toBe(200)
+		expect(begin).toHaveBeenCalledWith(expect.anything(), {
+			state: expect.any(String),
+			choice: 'apple',
+		})
+	})
+
+	it.each([
+		['no choice', {}],
+		['a choice the page never offered', { choice: 'github' }],
+	])(
+		'shows the current page again for an approval naming %s, without running begin',
+		async (_label, fields) => {
+			// The ordinary shape is a consent tab left open across the deploy that added choices,
+			// whose Continue posts none.
+			vi.spyOn(console, 'warn').mockImplementation(() => {})
+			vi.mocked(renderConsentAgain).mockReturnValue(new Response('consent again'))
+			approving(fields)
+
+			const response = await postAuthorize(withChoices())
+
+			expect(response.status).toBe(200)
+			await expect(response.text()).resolves.toBe('consent again')
+			expect(vi.mocked(renderConsentAgain).mock.calls[0][2]).toMatchObject({
+				error: 'Choose how to sign in to continue.',
+			})
+			// The user hasn't approved what the page now asks, so no approval cookie.
+			expect(response.headers.getSetCookie()).toEqual([
+				`${FLOW_COOKIE}=; HttpOnly; Secure; Path=/; SameSite=Lax; Max-Age=0`,
+			])
+			expect(begin).not.toHaveBeenCalled()
+		},
+	)
+
+	it('ignores a posted choice when the page offers none', async () => {
+		approving({ choice: 'apple' })
+
+		await postAuthorize()
+
+		expect(begin).toHaveBeenCalledWith(expect.anything(), { state: expect.any(String) })
+	})
+
+	// The choice is made on the consent page, so skipping it would leave nothing to choose with.
+	it('shows consent to an already-approved client', async () => {
+		vi.mocked(renderApprovalDialog).mockReturnValue(new Response('dialog'))
+
+		const response = await withChoices().request(`${origin}/authorize`, undefined, env())
+
+		await expect(response.text()).resolves.toBe('dialog')
+		expect(begin).not.toHaveBeenCalled()
+	})
+})
+
+describe('retrying a sign-in', () => {
+	const client = { clientId: 'test-client', clientName: 'Claude' }
+	const retryEnv = (parseAuthRequest: () => Promise<AuthRequest> = async () => authRequest) => {
+		const environment = env()
+		Object.assign(environment.OAUTH_PROVIDER, {
+			lookupClient: vi.fn(async () => client),
+			parseAuthRequest: vi.fn(parseAuthRequest),
+		})
+		return environment
+	}
+
+	beforeEach(() => {
+		vi.mocked(renderConsentAgain).mockReturnValue(
+			new Response('consent again', {
+				headers: { 'Content-Type': 'text/html; charset=utf-8', 'X-Frame-Options': 'DENY' },
+			}),
+		)
+	})
+
+	/** What the page was rendered with: the URL it posts from, the options, and the extras. */
+	const rendered = () => {
+		const [request, options, again] = vi.mocked(renderConsentAgain).mock.calls[0]
+		return { url: request.url, options, again }
+	}
+
+	const failStep = async (environment = retryEnv()) => {
+		const app = handler()
+		const { cookie, nonce } = await startFlow(app)
+		doneRun.mockResolvedValue({ retry: { message: 'Sign-in didn’t finish.' } })
+		return app.request(
+			`${origin}/done?state=${nonce}&otp=123`,
+			{ headers: { cookie } },
+			environment,
+		)
+	}
+
+	it('shows this flow’s consent again with the message, posting where consent posts', async () => {
+		const response = await failStep()
+
+		expect(response.status).toBe(200)
+		await expect(response.text()).resolves.toBe('consent again')
+		expect(rendered()).toEqual({
+			url: `${origin}/authorize`,
+			options: {
+				client,
+				server: { name: 'Stub MCP' },
+				redirectUri: authRequest.redirectUri,
+				state: { oauthReqInfo: authRequest },
+			},
+			again: {
+				error: 'Sign-in didn’t finish.',
+				historyUrl:
+					'/authorize?response_type=code&client_id=test-client&redirect_uri=https%3A%2F%2Fclient.example.com%2Foauth%2Fcallback&scope=profile&state=client-state',
+			},
+		})
+	})
+
+	// The page ends the flow: its buttons start a new one through POST /authorize.
+	it('clears the flow cookie and keeps the page’s own headers', async () => {
+		const response = await failStep()
+
+		expect(response.headers.get('set-cookie')).toBe(
+			`${FLOW_COOKIE}=; HttpOnly; Secure; Path=/; SameSite=Lax; Max-Age=0`,
+		)
+		expect(response.headers.get('Content-Type')).toBe('text/html; charset=utf-8')
+		expect(response.headers.get('X-Frame-Options')).toBe('DENY')
+	})
+
+	// The request came through the unsigned consent form on the POST path, and the page states
+	// where the user goes back to as fact.
+	it('says nothing about where the user goes back to, and leaves history, when the request no longer validates', async () => {
+		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+
+		await failStep(
+			retryEnv(async () => {
+				throw new Error('Invalid redirect URI')
+			}),
+		)
+
+		const { options, again } = rendered()
+		expect(options.redirectUri).toBeUndefined()
+		expect(again.historyUrl).toBeUndefined()
+		expect(warn).toHaveBeenCalledWith(
+			'parseAuthRequest rejected a request being retried:',
+			'Invalid redirect URI',
+		)
+	})
+
+	// Nothing to validate and no client to name: the page still shows, stating nothing it can't.
+	it('shows consent again for a request naming no client or redirect URI', async () => {
+		begin.mockResolvedValue({ retry: { message: 'Try again.' } })
+		approving({}, {})
+		const environment = retryEnv()
+
+		const response = await postAuthorize(handler(), environment)
+
+		expect(response.status).toBe(200)
+		expect(environment.OAUTH_PROVIDER.parseAuthRequest).not.toHaveBeenCalled()
+		expect(environment.OAUTH_PROVIDER.lookupClient).not.toHaveBeenCalled()
+		const { options, again } = rendered()
+		expect(options).toMatchObject({ client: null, redirectUri: undefined })
+		expect(again.historyUrl).toBeUndefined()
+	})
+
+	it('shows consent again without the client when looking it up fails', async () => {
+		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+		const environment = retryEnv()
+		vi.mocked(environment.OAUTH_PROVIDER.lookupClient).mockRejectedValue(new Error('KV down'))
+
+		const response = await failStep(environment)
+
+		expect(response.status).toBe(200)
+		expect(rendered().options.client).toBeNull()
+		expect(warn).toHaveBeenCalledWith(
+			'The client of a request being retried could not be looked up:',
+			'KV down',
+		)
+	})
+
+	it('shows consent again from begin, with the approval cookie alongside', async () => {
+		begin.mockResolvedValue({ retry: { message: 'Couldn’t start signing in.' } })
+		approving()
+
+		const response = await postAuthorize(handler(), retryEnv())
+
+		expect(rendered()).toMatchObject({
+			url: `${origin}/authorize`,
+			again: { error: 'Couldn’t start signing in.' },
+		})
+		expect(response.headers.getSetCookie()).toEqual([
+			APPROVAL_COOKIE,
+			`${FLOW_COOKIE}=; HttpOnly; Secure; Path=/; SameSite=Lax; Max-Age=0`,
+		])
 	})
 })

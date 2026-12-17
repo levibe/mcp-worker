@@ -1,24 +1,42 @@
 import type { ClientInfo } from '@cloudflare/workers-oauth-provider'
 import { describe, expect, it } from 'vitest'
 import type { ConsentServer } from './consent-page'
-import { renderApprovalDialog } from './workers-oauth-utils'
+import {
+	type ApprovalDialogOptions,
+	type ConsentAgain,
+	renderApprovalDialog,
+	renderConsentAgain,
+} from './workers-oauth-utils'
 
-const render = (
-	options: {
-		clientName?: string
-		redirectUri?: string
-		server?: Partial<ConsentServer>
-	} = {},
-) =>
-	renderApprovalDialog(new Request('https://mcp.example.com/authorize'), {
-		client:
-			options.clientName === undefined
-				? null
-				: ({ clientId: 'client-a', clientName: options.clientName } as ClientInfo),
-		server: { name: 'Widget', ...options.server },
-		redirectUri: options.redirectUri,
-		state: { oauthReqInfo: { clientId: 'client-a' } },
-	}).text()
+type RenderOptions = {
+	clientName?: string
+	redirectUri?: string
+	server?: Partial<ConsentServer>
+}
+
+const dialogOptions = (options: RenderOptions): ApprovalDialogOptions => ({
+	client:
+		options.clientName === undefined
+			? null
+			: ({ clientId: 'client-a', clientName: options.clientName } as ClientInfo),
+	server: { name: 'Widget', ...options.server },
+	redirectUri: options.redirectUri,
+	state: { oauthReqInfo: { clientId: 'client-a' } },
+})
+
+const render = (options: RenderOptions = {}) =>
+	renderApprovalDialog(
+		new Request('https://mcp.example.com/authorize'),
+		dialogOptions(options),
+	).text()
+
+/** The page the sign-in shell shows again after a failure, for the approval path. */
+const renderAgain = (again: ConsentAgain) =>
+	renderConsentAgain(
+		new Request('https://mcp.example.com/authorize'),
+		dialogOptions({}),
+		again,
+	).text()
 
 const PERMISSIONS: ConsentServer['permissions'] = [
 	{ label: 'Tasks', access: 'See and add', detail: 'Only lists you can see.' },
@@ -274,5 +292,113 @@ describe('consent page theme and chrome', () => {
 
 		expect(html).toMatch(/<canvas id="hills"><\/canvas>\n<\/body>/)
 		expect(html).toContain('<p class="next">Next, you&#039;ll sign in.</p>')
+	})
+})
+
+describe('consent page choices', () => {
+	const CHOICES: ConsentServer['choices'] = [
+		{ value: 'google', label: 'Continue with Google', icon: '<svg id="g"></svg>' },
+		{ value: 'apple', label: 'Continue with <Apple>' },
+	]
+
+	// A choice posts `choice` and no `decision`, which the parse reads as an approval, so it can
+	// never be read as a decline and Cancel stays the one way to decline.
+	it('replaces Continue with one approving submit button per choice', async () => {
+		const html = await render({ server: { choices: CHOICES } })
+
+		expect(html).not.toContain('>Continue<')
+		expect(html).toContain(
+			'<button type="submit" name="choice" value="google" class="choice"><span class="choice-icon" aria-hidden="true"><svg id="g"></svg></span><span>Continue with Google</span></button>',
+		)
+		expect(html).toMatch(/<button type="submit" name="choice" value="apple" class="choice">/)
+		expect(html).not.toMatch(/name="choice"[^>]*name="decision"/)
+	})
+
+	it('escapes a choice label', async () => {
+		const html = await render({ server: { choices: CHOICES } })
+
+		expect(html).toContain('<span>Continue with &lt;Apple&gt;</span>')
+	})
+
+	it('keeps Cancel posting a decline to the deny path, as a quieter button', async () => {
+		const html = await render({ server: { choices: CHOICES } })
+
+		expect(html).toContain(
+			'<button type="submit" name="decision" value="deny" formaction="/authorize/deny" class="deny quiet">Cancel</button>',
+		)
+	})
+
+	// With choices the line under the buttons guides which to pick, so it sits after the buttons
+	// as a note, with its detail behind a tip.
+	it('shows the next step as a note with its detail behind a tip', async () => {
+		const html = await render({
+			server: {
+				choices: CHOICES,
+				nextStep: 'Use the account with your email.',
+				nextStepDetail: 'Hidden addresses <make> new accounts.',
+			},
+		})
+
+		expect(html).toMatch(
+			/<\/div>\n<p class="note">Use the account with your email\. <button type="button" class="info" popovertarget="tip-next"/,
+		)
+		expect(html).toContain(
+			'<span class="tip" id="tip-next" popover style="position-anchor:--tip-next">Hidden addresses &lt;make&gt; new accounts.</span>',
+		)
+		expect(html).not.toContain('<p class="next">')
+	})
+
+	it('puts a next step detail behind a tip without choices too', async () => {
+		const html = await render({ server: { nextStep: 'Next, sign in.', nextStepDetail: 'More.' } })
+
+		expect(html).toMatch(/<p class="next">Next, sign in\. <button type="button" class="info"/)
+	})
+
+	// The browser builds the form data after the submit event and leaves out a disabled
+	// submitter, so disabling the pressed button would drop the choice and the approval with it.
+	it('marks a pressed choice busy without ever disabling a button', async () => {
+		const html = await render({ server: { choices: CHOICES } })
+
+		expect(html).toContain("pressed.setAttribute('aria-busy', 'true')")
+		// Cancel is never held back, and the hold lifts by itself if the navigation never happens.
+		expect(html).toContain("querySelectorAll('.actions > .choice')")
+		expect(html).toContain('setTimeout(reset, 10000)')
+		expect(html).not.toMatch(/\.disabled\s*=|setAttribute\('disabled'/)
+	})
+})
+
+describe('consent page shown again after a failed sign-in', () => {
+	it('shows the message as an alert at the top of the card', async () => {
+		const html = await renderAgain({ error: 'That <didn’t> work.' })
+
+		expect(html).toMatch(
+			/class="card">\n<div class="caution" role="alert">.*<span>That &lt;didn’t&gt; work\.<\/span><\/div>/,
+		)
+	})
+
+	it('posts where consent posts', async () => {
+		const html = await renderAgain({ error: 'Try again.' })
+
+		expect(html).toContain('<form method="post" action="/authorize" class="card">')
+		expect(html).toContain('formaction="/authorize/deny"')
+	})
+
+	it('rewrites its history entry, with nothing in the URL able to close the script', async () => {
+		const html = await renderAgain({
+			error: 'Try again.',
+			historyUrl: '/authorize?state=</script><script>alert(1)',
+		})
+
+		expect(html).toContain(
+			`<script>history.replaceState(null, '', "/authorize?state=\\u003c/script>\\u003cscript>alert(1)")</script>`,
+		)
+		expect(html).not.toContain('</script><script>alert(1)')
+	})
+
+	it('leaves history alone and shows no alert by default', async () => {
+		const html = await render()
+
+		expect(html).not.toContain('history.replaceState')
+		expect(html).not.toContain('role="alert"')
 	})
 })

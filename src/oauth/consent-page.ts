@@ -68,6 +68,28 @@ export interface ConsentTheme {
 	backdrop?: { light?: string; dark?: string }
 }
 
+/**
+ * One of the buttons that replace Continue when a server's sign-in starts with a choice, such as
+ * which identity provider to use. Drawn outlined on the card, the outline mixing `faint` into
+ * `surface` (60% light, 85% dark), which holds it at APCA Lc 45 or more in both schemes for the
+ * neutral colours and for Momentum's; a theme whose `faint` sits much closer to its `surface`
+ * should check its own.
+ */
+export interface ConsentChoice {
+	/**
+	 * Posted as `choice` and handed to the adapter's `begin`. Lowercase letters, digits and `-`, at
+	 * most 32 characters, and unique among the choices; `createSignInHandler` refuses anything else.
+	 */
+	value: string
+	/** The button's text, such as "Continue with Google". */
+	label: string
+	/**
+	 * A whole `<svg>` shown before the label at 20×20, such as the provider's mark. Inserted as
+	 * markup, so it must be the consumer's own constant.
+	 */
+	icon?: string
+}
+
 /** The server as its consent page shows it: its name, and optionally how the page looks. */
 export interface ConsentServer {
 	name: string
@@ -81,6 +103,14 @@ export interface ConsentServer {
 	limits?: string
 	/** One line under the buttons on what comes next, such as which sign-in follows. */
 	nextStep?: string
+	/** Shown behind an info button after `nextStep`, for what doesn't fit in one line. */
+	nextStepDetail?: string
+	/**
+	 * Replaces Continue with one button per choice; the one pressed reaches the adapter's `begin`
+	 * as `choice`. With choices set, the page shows on every authorization, an already-approved
+	 * client included, because the choice is made here.
+	 */
+	choices?: ConsentChoice[]
 	/** Footer links, such as Privacy and Terms. The footer shows only when there are some. */
 	links?: { label: string; href: string }[]
 	theme?: ConsentTheme
@@ -231,6 +261,43 @@ const PAGE_SCRIPT = `<script>
 			warmUntil = performance.now() + WARM
 		})
 	}
+
+	// A pressed choice shows it is working while the browser leaves for the provider, and a second
+	// press is ignored rather than starting a second flow. The pressed button is never disabled:
+	// the browser builds the form data after this event and leaves a disabled submitter out, which
+	// would drop the choice. Back from the provider can restore this page from the cache as it was
+	// left, so pageshow puts the buttons back.
+	const form = document.querySelector('form.card')
+	if (form) {
+		let sent = false
+		let timer
+		const reset = () => {
+			sent = false
+			clearTimeout(timer)
+			for (const button of form.querySelectorAll('.actions > button')) {
+				button.removeAttribute('aria-busy')
+				button.removeAttribute('aria-disabled')
+			}
+		}
+		form.addEventListener('submit', (event) => {
+			const pressed = event.submitter
+			// Only a second choice is held back. Cancel always goes through: it is the way out of a
+			// sign-in that stalls.
+			if (!pressed || !pressed.classList.contains('choice')) return
+			if (sent) return event.preventDefault()
+			sent = true
+			pressed.setAttribute('aria-busy', 'true')
+			for (const other of form.querySelectorAll('.actions > .choice')) {
+				if (other !== pressed) other.setAttribute('aria-disabled', 'true')
+			}
+			// A navigation that fails or is stopped leaves this page in place with no event to say
+			// so, so the hold lifts by itself.
+			timer = setTimeout(reset, 10000)
+		})
+		addEventListener('pageshow', (event) => {
+			if (event.persisted) reset()
+		})
+	}
 })()
 </script>`
 
@@ -313,7 +380,24 @@ export interface ConsentView {
 	denyPath: string
 	/** The form's state, already base64. */
 	encodedState: string
+	/** Why the user is seeing the page again, shown above everything in the card. Escaped. */
+	error?: string
+	/**
+	 * A same-origin path and query the page replaces its own history entry with, for a page served
+	 * at another URL than the one that would render it again on reload.
+	 */
+	historyUrl?: string
 }
+
+/** A value for an inline script: JSON, with `<` escaped so nothing in it can close the tag. */
+const inlineJson = (value: unknown) => JSON.stringify(value).replaceAll('<', '\\u003c')
+
+/**
+ * An info button and the popover it opens, anchored to it. `tag` is `span` where the tip sits
+ * inside a `<p>`, which a `<div>` would close early.
+ */
+const infoTip = (id: string, about: string, detail: string, tag: 'div' | 'span' = 'div') =>
+	`<button type="button" class="info" popovertarget="${id}" aria-label="More about ${sanitizeHtml(about)}" style="anchor-name:--${id}">${svg(ICON_INFO, 18)}</button><${tag} class="tip" id="${id}" popover style="position-anchor:--${id}">${sanitizeHtml(detail)}</${tag}>`
 
 export const consentPage = (view: ConsentView): string => {
 	const { server: config } = view
@@ -335,9 +419,7 @@ export const consentPage = (view: ConsentView): string => {
 	const rows = permissions
 		.map((permission, index) => {
 			const id = `tip-${index}`
-			const detail = permission.detail
-				? `<button type="button" class="info" popovertarget="${id}" aria-label="More about ${sanitizeHtml(permission.label)}" style="anchor-name:--${id}">${svg(ICON_INFO, 18)}</button><div class="tip" id="${id}" popover style="position-anchor:--${id}">${sanitizeHtml(permission.detail)}</div>`
-				: ''
+			const detail = permission.detail ? infoTip(id, permission.label, permission.detail) : ''
 			return `<li class="row"><span class="tile">${svg(permission.icon ?? ICON_DOT, 18)}</span><span class="area">${sanitizeHtml(permission.label)}</span><span class="access">${sanitizeHtml(permission.access)}</span>${detail}</li>`
 		})
 		.join('')
@@ -369,6 +451,37 @@ export const consentPage = (view: ConsentView): string => {
 	const links = (config.links ?? [])
 		.map((link) => `<a href="${sanitizeHtml(link.href)}">${sanitizeHtml(link.label)}</a>`)
 		.join('')
+
+	const deny = (quiet: boolean) =>
+		`<button type="submit" name="decision" value="deny" formaction="${sanitizeHtml(view.denyPath)}" class="deny${quiet ? ' quiet' : ''}">Cancel</button>`
+	const choices = config.choices ?? []
+	const hasChoices = choices.length > 0
+	// A choice posts `choice` and no `decision`, which the parse reads as an approval, so a choice
+	// is an approval by construction and Cancel stays the only way to decline.
+	const actions = hasChoices
+		? choices
+				.map(
+					(choice) =>
+						`<button type="submit" name="choice" value="${sanitizeHtml(choice.value)}" class="choice"><span class="choice-icon" aria-hidden="true">${choice.icon ?? ''}</span><span>${sanitizeHtml(choice.label)}</span></button>`,
+				)
+				.join('') + deny(true)
+		: `<button type="submit" name="decision" value="approve" class="approve">Continue</button>${deny(false)}`
+
+	// With choices the line under the buttons is guidance on which to pick rather than a heads-up on
+	// what comes next, so it reads as a note, left-aligned, with its detail behind a tip.
+	const detail = config.nextStepDetail
+		? ` ${infoTip('tip-next', 'signing in', config.nextStepDetail, 'span')}`
+		: ''
+	const nextStep = config.nextStep
+		? `<p class="${hasChoices ? 'note' : 'next'}">${sanitizeHtml(config.nextStep)}${detail}</p>`
+		: ''
+
+	const error = view.error
+		? `<div class="caution" role="alert">${svg(ICON_ALERT, 18)}<span>${sanitizeHtml(view.error)}</span></div>`
+		: ''
+	const history = view.historyUrl
+		? `<script>history.replaceState(null, '', ${inlineJson(view.historyUrl)})</script>`
+		: ''
 
 	return `<!DOCTYPE html>
 <html lang="en">
@@ -413,15 +526,24 @@ h1{margin:0;font-size:30px;line-height:1.2;font-weight:700;letter-spacing:-.02em
 .limits p{margin:var(--spacing-2) 0 0;font-size:15px;color:var(--muted)}
 .description{margin:0;color:var(--muted)}
 .actions{display:flex;flex-direction:column;gap:var(--spacing-4)}
-.actions button{position:relative;isolation:isolate;width:100%;height:var(--spacing-7a);border:0;border-radius:var(--radius-round);font:inherit;font-size:18px;font-weight:500;cursor:pointer;transition:box-shadow .25s ease-out,scale .15s ease-out}
-.actions button::before{content:'';position:absolute;inset:0;z-index:-1;border-radius:inherit;opacity:0;transition:opacity .2s ease-out}
-.actions button:hover::before{opacity:1}
+.actions>button{position:relative;isolation:isolate;width:100%;height:var(--spacing-7a);border:0;border-radius:var(--radius-round);font:inherit;font-size:18px;font-weight:500;cursor:pointer;transition:box-shadow .25s ease-out,scale .15s ease-out}
+.actions>button::before{content:'';position:absolute;inset:0;z-index:-1;border-radius:inherit;opacity:0;transition:opacity .2s ease-out}
+.actions>button:hover::before{opacity:1}
 .approve{z-index:1;background:var(--accent);color:var(--on-accent);box-shadow:0 0 0 0 transparent}.approve::before{background:var(--accent-hover)}
 .approve:hover{box-shadow:0 0 16px -2px color-mix(in srgb,var(--accent-hover) 45%,transparent)}
 .deny{background:var(--secondary);color:var(--text)}.deny::before{background:var(--secondary-hover)}
-.actions button:active{scale:.98;transition-duration:.08s}
-@media (prefers-reduced-motion:reduce){.actions button,.actions button::before{transition:none}.actions button:active{scale:none}}
+.actions>button:active{scale:.98;transition-duration:.08s}
+@media (prefers-reduced-motion:reduce){.actions>button,.actions>button::before{transition:none}.actions>button:active{scale:none}}
 .next{margin:var(--spacing-3) 0 0;font-size:14px;font-weight:600;color:var(--muted);text-align:center}
+.choice{display:flex;align-items:center;justify-content:center;gap:var(--spacing-4a);background:var(--surface);color:var(--text);box-shadow:inset 0 0 0 1px light-dark(color-mix(in srgb,var(--faint) 60%,var(--surface)),color-mix(in srgb,var(--faint) 85%,var(--surface)))}.choice::before{background:var(--secondary)}
+.choice-icon{flex:none;display:inline-flex;width:20px;height:20px;box-sizing:border-box}.choice-icon>svg{width:100%;height:100%}.choice-icon:empty{display:none}
+.choice[aria-busy=true] .choice-icon{display:inline-flex;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;animation:spin .8s linear infinite}.choice[aria-busy=true] .choice-icon>*{visibility:hidden}
+@keyframes spin{to{rotate:360deg}}
+.actions>button[aria-disabled=true]{opacity:.45;cursor:default}.actions>button[aria-disabled=true]::before{opacity:0}
+.deny.quiet{align-self:center;width:auto;height:auto;padding:var(--spacing-2) var(--spacing-5);background:transparent;color:var(--muted);font-size:16px}.deny.quiet:hover{color:var(--text)}
+.note{margin:calc(-1 * var(--spacing-3)) 0 0;font-size:14px;color:var(--muted)}
+:is(.note,.next) .info{display:inline-flex;vertical-align:middle;width:var(--spacing-6);height:var(--spacing-6);padding:0;margin:calc(-1 * var(--spacing-1)) 0 0}:is(.note,.next) .info::before{inset:0}
+:is(.note,.next) .tip{position-area:bottom;text-align:left;font-weight:400}
 .return{margin:0;display:flex;align-items:flex-start;justify-content:center;gap:var(--spacing-4);font-size:14px;color:var(--muted);text-align:center}
 .return svg{flex:none;margin-top:calc((1lh - 16px) / 2);color:var(--link)}.return strong{color:var(--text)}
 footer{margin-top:auto;padding:var(--spacing-9) var(--spacing-5a) var(--spacing-6);display:flex;justify-content:center;align-items:center;gap:var(--spacing-5);font-size:13px;color:var(--faint)}
@@ -437,17 +559,19 @@ a{color:var(--link);font-weight:600;text-decoration:none}a:hover{text-decoration
 <div class="pair">${clientTile}<span class="link-line" aria-hidden="true"></span>${serverTile}</div>
 ${heading}
 <form method="post" action="${sanitizeHtml(view.formPath)}" class="card">
+${error}
 ${body}
 <input type="hidden" name="state" value="${view.encodedState}">
 <div class="actions">
-<button type="submit" name="decision" value="approve" class="approve">Continue</button>
-<button type="submit" name="decision" value="deny" formaction="${sanitizeHtml(view.denyPath)}" class="deny">Cancel</button>
-${config.nextStep ? `<p class="next">${sanitizeHtml(config.nextStep)}</p>` : ''}
+${actions}
+${hasChoices ? '' : nextStep}
 </div>
+${hasChoices ? nextStep : ''}
 </form>
 ${destination ? `<p class="return">${svg(ICON_SHIELD, 16)}<span>When you're done, you'll go back to <strong>${sanitizeHtml(destination)}</strong></span></p>` : ''}
 </main>
 ${links ? `<footer><span class="brand">${config.brandMark ?? ''}${server}</span>${links}</footer>` : ''}
+${history}
 ${PAGE_SCRIPT}
 ${config.decoration ?? ''}
 </body>

@@ -258,12 +258,14 @@ const approvalRequest = (
 	state: unknown,
 	origin: string | null = 'https://example.com',
 	decision: string | null = 'approve',
+	fields: Record<string, string> = {},
 ): Request =>
 	new Request('https://example.com/authorize', {
 		method: 'POST',
 		body: new URLSearchParams({
 			state: encodeBase64Json(state),
 			...(decision === null ? {} : { decision }),
+			...fields,
 		}),
 		headers: origin === null ? {} : { Origin: origin },
 	})
@@ -355,6 +357,33 @@ describe('parseApprovalDecision', () => {
 		await expect(
 			parseApprovalDecision(approvalRequest(state, undefined, 'maybe'), SECRET),
 		).rejects.toThrow("Failed to parse approval form: Invalid 'decision' in form data.")
+	})
+
+	// A choice button posts `choice` and no `decision`, so it is an approval that names the choice
+	// for the caller to check against the ones it offered.
+	it('reads a choice as an approval and hands the choice back', async () => {
+		const result = await parseApprovalDecision(
+			approvalRequest(state, undefined, null, { choice: 'google' }),
+			SECRET,
+		)
+
+		expect(result.decision).toBe('approve')
+		expect(result.decision === 'approve' && result.choice).toBe('google')
+	})
+
+	it('hands back no choice when the form carried none', async () => {
+		const result = await parseApprovalDecision(approvalRequest(state), SECRET)
+
+		expect(result).not.toHaveProperty('choice')
+	})
+
+	it('reads a form with a choice and a decline as a decline', async () => {
+		const result = await parseApprovalDecision(
+			approvalRequest(state, undefined, 'deny', { choice: 'google' }),
+			SECRET,
+		)
+
+		expect(result).toEqual({ decision: 'deny', state })
 	})
 
 	// A cross-site decline is harmless next to a cross-site approval, but it still sends the

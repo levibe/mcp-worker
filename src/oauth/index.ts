@@ -2,6 +2,7 @@ export { createSignInHandler, SignInExpired } from './sign-in-handler'
 export type {
 	GrantProps,
 	SignInAdapter,
+	SignInBeginInput,
 	SignInBeginResult,
 	SignInBindings,
 	SignInContext,
@@ -12,12 +13,19 @@ export type {
 	SignInRefreshInput,
 	SignInRefreshResult,
 	SignInRefusal,
+	SignInRetry,
 	SignInSecrets,
 	SignInStep,
 	SignInStepInput,
 	SignInStepResult,
 } from './sign-in-handler'
-export type { ConsentColors, ConsentPermission, ConsentServer, ConsentTheme } from './consent-page'
+export type {
+	ConsentChoice,
+	ConsentColors,
+	ConsentPermission,
+	ConsentServer,
+	ConsentTheme,
+} from './consent-page'
 export { googleSignIn } from './google-sign-in'
 export type { GoogleHandlerSecrets, GoogleProps, GoogleSignInOptions } from './google-sign-in'
 export { fetchUpstreamAuthToken, getUpstreamAuthorizeUrl } from './upstream'

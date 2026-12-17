@@ -240,6 +240,20 @@ export interface ApprovalDialogOptions {
 }
 
 /**
+ * What the sign-in shell adds when it shows consent again after a sign-in failed. Internal: the
+ * package barrels don't export it or `renderConsentAgain`, so neither is API a release commits to.
+ */
+export interface ConsentAgain {
+	/** Why the user is seeing the page again, shown at the top of the card. Escaped. */
+	error: string
+	/**
+	 * A same-origin path and query the page replaces its own history entry with, so a reload
+	 * renders the page again rather than repeating the request that served it.
+	 */
+	historyUrl?: string
+}
+
+/**
  * Renders the consent page for an OAuth authorization: who is asking, what they will be able to
  * do, and a form that approves or declines. `consent-page.ts` has the markup; this owns where the
  * form posts.
@@ -249,6 +263,26 @@ export interface ApprovalDialogOptions {
  * @returns A Response containing the HTML approval dialog
  */
 export function renderApprovalDialog(request: Request, options: ApprovalDialogOptions): Response {
+	return consentResponse(request, options)
+}
+
+/**
+ * The consent page again, with the reason above the buttons. The form posts to `request`'s path,
+ * so pass a request for the approval path rather than the step's.
+ */
+export function renderConsentAgain(
+	request: Request,
+	options: ApprovalDialogOptions,
+	again: ConsentAgain,
+): Response {
+	return consentResponse(request, options, again)
+}
+
+function consentResponse(
+	request: Request,
+	options: ApprovalDialogOptions,
+	again?: ConsentAgain,
+): Response {
 	const { client, server, redirectUri, state } = options
 
 	// Cancel posts to `<path>/deny` rather than relying on `decision=deny` alone. A handler that
@@ -268,6 +302,8 @@ export function renderApprovalDialog(request: Request, options: ApprovalDialogOp
 		formPath,
 		denyPath,
 		encodedState: encodeBase64Json(state),
+		error: again?.error,
+		historyUrl: again?.historyUrl,
 	})
 
 	return new Response(html, {
@@ -296,7 +332,14 @@ export interface ParsedApprovalResult {
  * approval cookie is minted for a client the user turned down.
  */
 export type ApprovalDecision =
-	| ({ decision: 'approve' } & ParsedApprovalResult)
+	| ({
+			decision: 'approve'
+			/**
+			 * The choice button that submitted the form, when the page offered choices. Unchecked:
+			 * this parse doesn't know the configured choices, so the caller compares it with them.
+			 */
+			choice?: string
+	  } & ParsedApprovalResult)
 	| { decision: 'deny'; state: ParsedApprovalResult['state'] }
 
 /**
@@ -331,7 +374,8 @@ export async function parseRedirectApproval(
  * a deny comes back with the state alone.
  *
  * A form with no `decision` field reads as an approval, because that is what a dialog rendered
- * before Cancel became a submit button sends from a tab left open across the deploy.
+ * before Cancel became a submit button sends from a tab left open across the deploy, and what a
+ * choice button sends: it posts `choice`, returned on the approval for the caller to check.
  *
  * @param request - The incoming POST Request object containing the form data.
  * @param cookieSecret - The secret key used to sign the approval cookie.
@@ -360,6 +404,7 @@ export async function parseApprovalDecision(
 	let state: Record<string, unknown> & { oauthReqInfo?: unknown }
 	let clientId: string
 	let decision: ApprovalDecision['decision']
+	let choice: string | undefined
 
 	try {
 		const formData = await request.formData()
@@ -392,6 +437,10 @@ export async function parseApprovalDecision(
 		state = decoded
 		clientId = decoded.oauthReqInfo.clientId
 		decision = submitted
+		// A choice button posts `choice` and no `decision`, so it reads as an approval above. A form
+		// carrying both is a decline: declining is the outcome that cannot go wrong.
+		const chosen = formData.get('choice')
+		choice = typeof chosen === 'string' && chosen ? chosen : undefined
 	} catch (e) {
 		console.error('Error processing form submission:', e)
 		// Rethrow or handle as appropriate, maybe return a specific error response
@@ -426,5 +475,5 @@ export async function parseApprovalDecision(
 		'Set-Cookie': `${COOKIE_NAME}=${newCookieValue}; HttpOnly; Secure; Path=/; SameSite=Lax; Max-Age=${ONE_YEAR_IN_SECONDS}`,
 	}
 
-	return { decision, headers, state }
+	return { decision, headers, state, ...(choice === undefined ? {} : { choice }) }
 }
