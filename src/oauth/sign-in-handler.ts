@@ -470,7 +470,9 @@ export const createSignInHandler = <TEnv extends SignInSecrets, P extends A, A>(
 		// The exception is a failure the provider found after it had validated the client and its
 		// redirect URI (an unsupported response type, say): OAuth sends that back to the client,
 		// with its state, and the provider has built the redirect, so it is followed rather than
-		// replaced by a page the client never sees.
+		// replaced by a page the client never sees. That redirect carries the provider's
+		// `error_description` on purpose: it goes to the client's own registered callback, which is
+		// where OAuth puts it, not into a page this server renders.
 		let oauthReqInfo: AuthRequest
 		try {
 			oauthReqInfo = await c.env.OAUTH_PROVIDER.parseAuthRequest(c.req.raw)
