@@ -19,6 +19,8 @@ export type {
 	SignInStepInput,
 	SignInStepResult,
 } from './sign-in-handler'
+export { KNOWN_CLIENTS } from './client-icons'
+export type { KnownClient } from './client-icons'
 export type {
 	ConsentChoice,
 	ConsentColors,

@@ -187,6 +187,51 @@ describe('consent page client icon', () => {
 		expect(html).toContain('<span class="client-tile initial">C</span>')
 	})
 
+	it('recognises Claude and ChatGPT by default', async () => {
+		for (const redirectUri of [
+			'https://claude.ai/api/mcp/auth_callback',
+			'https://chatgpt.com/connector_platform_oauth_redirect',
+		]) {
+			const html = await render({ clientName: 'Claude', redirectUri })
+
+			expect(html).toMatch(/<img class="client-tile client-icon" src="data:image\/webp;base64,/)
+		}
+	})
+
+	it('shows every client by its initial when knownClients is empty', async () => {
+		const html = await render({
+			clientName: 'Claude',
+			redirectUri: 'https://claude.ai/api/mcp/auth_callback',
+			server: { knownClients: [] },
+		})
+
+		expect(html).not.toContain('<img class="client-tile client-icon"')
+		expect(html).toContain('<span class="client-tile initial">C</span>')
+	})
+
+	it.each([
+		['a PNG data URL', 'data:image/png;base64,iVBORw0KGgo='],
+		['an SVG data URL', 'data:image/svg+xml;base64,PHN2Zz4='],
+		['an https URL', 'https://example.com/logo.png'],
+	])('shows a logo given as %s', async (_label, logo) => {
+		const html = await render({ server: { name: 'widget', logo } })
+
+		expect(html).toContain(`<img class="server-logo" src="${logo}"`)
+	})
+
+	it('escapes an unencoded SVG data URL logo for the attribute', async () => {
+		const html = await render({
+			server: {
+				name: 'widget',
+				logo: `data:image/svg+xml,<svg xmlns="http://www.w3.org/2000/svg"/>`,
+			},
+		})
+
+		expect(html).toContain(
+			'src="data:image/svg+xml,&lt;svg xmlns=&quot;http://www.w3.org/2000/svg&quot;/&gt;"',
+		)
+	})
+
 	it('shows the app glyph for a client with no name', async () => {
 		const html = await render()
 
@@ -195,6 +240,8 @@ describe('consent page client icon', () => {
 
 	it.each([
 		['a logo that is not a URL', { name: 'widget', logo: 'not a url' }, 'W'],
+		['a data URL that is not an image', { name: 'widget', logo: 'data:text/html,<b>hi</b>' }, 'W'],
+		['a javascript URL', { name: 'widget', logo: 'javascript:alert(1)' }, 'W'],
 		['a blank name', { name: ' ' }, '?'],
 	])("shows the server's initial for %s", async (_label, server, said) => {
 		const html = await render({ server })

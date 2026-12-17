@@ -13,6 +13,7 @@
  * centres the tip instead), and dark mode is `light-dark()` over each colour. The page's one
  * script times the tips on hover; without it a click still opens them.
  */
+import { KNOWN_CLIENTS, type KnownClient } from './client-icons'
 import { sanitizeHtml, sanitizeUrl } from './html'
 
 /** One row of what the client will be able to do: an area of the product and its access there. */
@@ -98,7 +99,10 @@ export interface ConsentServer {
 	name: string
 	/** Shown under the heading when there are no `permissions` to list. */
 	description?: string
-	/** An absolute http(s) URL; anything else is dropped and the name's initial shows instead. */
+	/**
+	 * An absolute http(s) URL, or a `data:image/…` URL to inline the logo so the page loads nothing
+	 * from elsewhere. Anything else is dropped and the name's initial shows instead.
+	 */
 	logo?: string
 	/** What the client will be able to do, one row per area. */
 	permissions?: ConsentPermission[]
@@ -126,9 +130,11 @@ export interface ConsentServer {
 	/**
 	 * Icons for clients this server recognises, matched on the host of the https redirect URI the
 	 * provider validated rather than on the name a client gave itself, which anyone can claim.
-	 * `icon` is an image URL, such as a path this Worker serves or a data URL.
+	 * `icon` is an image URL, such as a path this Worker serves or a data URL. Defaults to
+	 * `KNOWN_CLIENTS` (Claude and ChatGPT); spread it into your own list to keep them, or pass `[]`
+	 * to show every client by its initial.
 	 */
-	knownClients?: { hosts: string[]; icon: string }[]
+	knownClients?: KnownClient[]
 	/**
 	 * The brand mark beside the server's name in the footer: a whole `<svg>` drawn in
 	 * `currentColor`. Without it the footer carries the name alone.
@@ -344,6 +350,16 @@ const ICON_DOT = '<circle cx="12" cy="12" r="4"/>'
 const svg = (inner: string, size: number) =>
 	`<svg aria-hidden="true" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${inner}</svg>`
 
+/**
+ * The logo's URL as it goes into `src`: a raster or SVG data URL kept whole, so a consumer can
+ * inline its logo, and anything else through `sanitizeUrl`, which admits only http(s). An SVG in
+ * an `<img>` runs no script, so the data URL needs escaping for the attribute and nothing more.
+ */
+const imageUrl = (url: string) =>
+	/^data:image\/(?:png|jpeg|gif|webp|avif|svg\+xml)[;,]/i.test(url)
+		? sanitizeHtml(url)
+		: sanitizeUrl(url)
+
 const initial = (name: string) => sanitizeHtml([...name.trim()][0]?.toUpperCase() ?? '?')
 
 /** The redirect URI's host when it is an https URL, which is all a known client can be matched on. */
@@ -430,14 +446,14 @@ export const consentPage = (view: ConsentView): string => {
 
 	const host = httpsHost(view.redirectUri)
 	const knownIcon = host
-		? config.knownClients?.find((entry) => entry.hosts.includes(host))?.icon
+		? (config.knownClients ?? KNOWN_CLIENTS).find((entry) => entry.hosts.includes(host))?.icon
 		: undefined
 	const clientTile = knownIcon
 		? `<img class="client-tile client-icon" src="${sanitizeHtml(knownIcon)}" alt="">`
 		: clientName
 			? `<span class="client-tile initial">${initial(clientName)}</span>`
 			: `<span class="client-tile">${svg(ICON_APP, 24)}</span>`
-	const logoUrl = config.logo ? sanitizeUrl(config.logo) : ''
+	const logoUrl = config.logo ? imageUrl(config.logo) : ''
 	const serverTile = logoUrl
 		? `<img class="server-logo" src="${logoUrl}" alt="${server}">`
 		: `<span class="client-tile initial">${initial(config.name)}</span>`
