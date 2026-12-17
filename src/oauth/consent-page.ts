@@ -65,7 +65,10 @@ export interface ConsentColors {
 export interface ConsentTheme {
 	light?: Partial<ConsentColors>
 	dark?: Partial<ConsentColors>
-	/** A CSS `background` value laid over `page`, one per scheme: gradients, an SVG data URL. */
+	/**
+	 * A CSS `background` value laid over `page`, one per scheme: gradients, an SVG data URL. It is
+	 * painted on a fixed layer at `z-index: -2`, so a `decoration` at `-1` shows in front of it.
+	 */
 	backdrop?: { light?: string; dark?: string }
 }
 
@@ -90,7 +93,8 @@ export interface ConsentServer {
 	theme?: ConsentTheme
 	/**
 	 * Markup placed at the end of `<body>`, behind everything: a decorative canvas and the script
-	 * that draws it, say. Inserted as is.
+	 * that draws it, say. Inserted as is. Give a fixed element `z-index: -1` to sit in front of the
+	 * `backdrop` and behind the page.
 	 */
 	decoration?: string
 	/**
@@ -396,8 +400,9 @@ export const consentPage = (view: ConsentView): string => {
 :root{color-scheme:light dark;${tokens}${SCALE}}
 *{box-sizing:border-box}
 html{background:var(--page)}
-body{margin:0;min-height:100dvh;display:flex;flex-direction:column;${backdropLight ? `background:${cssValue(backdropLight)};` : ''}color:var(--text);font:16px/1.5 -apple-system,BlinkMacSystemFont,Pretendard,'Helvetica Neue',Helvetica,Arial,sans-serif}
-${backdropDark && backdropDark !== backdropLight ? `@media (prefers-color-scheme:dark){body{background:${cssValue(backdropDark)}}}` : ''}
+body{margin:0;min-height:100dvh;display:flex;flex-direction:column;color:var(--text);font:16px/1.5 -apple-system,BlinkMacSystemFont,Pretendard,'Helvetica Neue',Helvetica,Arial,sans-serif}
+${backdropLight || backdropDark ? `body::before{content:'';${backdropLight ? `background:${cssValue(backdropLight)};` : ''}position:fixed;inset:0;z-index:-2;pointer-events:none}` : ''}
+${backdropDark && backdropDark !== backdropLight ? `@media (prefers-color-scheme:dark){body::before{background:${cssValue(backdropDark)}}}` : ''}
 main{box-sizing:border-box;width:100%;max-width:480px;margin:0 auto;padding:var(--spacing-7a) var(--spacing-5a) 0;display:flex;flex-direction:column;align-items:center;gap:var(--spacing-6)}
 .pair{display:flex;align-items:center;gap:var(--spacing-4a)}
 .link-line{width:var(--spacing-8);height:var(--spacing-1);background:radial-gradient(circle,var(--faint) 1px,transparent 1.5px) 0 50%/8px 100% repeat-x;opacity:.7}
