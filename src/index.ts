@@ -29,12 +29,14 @@ export type { GoogleHandlerSecrets, GoogleProps, GoogleSignInOptions } from './o
 export type {
 	GrantProps,
 	SignInAdapter,
+	SignInBeginInput,
 	SignInContext,
 	SignInGrant,
 	SignInIdentity,
 	SignInRefreshInput,
 	SignInRefreshResult,
 	SignInRefusal,
+	SignInRetry,
 	SignInSecrets,
 	SignInStep,
 	SignInStepInput,
@@ -43,6 +45,7 @@ export { SignInExpired } from './oauth/sign-in-handler'
 
 // And the consent page's configuration, which every deployment's `approvalDialog` is.
 export type {
+	ConsentChoice,
 	ConsentColors,
 	ConsentPermission,
 	ConsentServer,

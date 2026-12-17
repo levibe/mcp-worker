@@ -17,6 +17,7 @@ import {
 	clientIdAlreadyApproved,
 	parseApprovalDecision,
 	renderApprovalDialog,
+	renderConsentAgain,
 } from './workers-oauth-utils'
 
 /**
@@ -92,9 +93,35 @@ export interface SignInIdentity<P> {
 	props: P
 }
 
-export type SignInBeginResult = SignInPage | SignInRefusal
+/**
+ * Show the consent page again, for this flow's own authorization request, with `message` above
+ * the buttons, and end the flow: for a sign-in that failed in a way the user can try again, such
+ * as cancelling at the upstream. The message is the adapter's fixed wording, held to the same rule
+ * as a refusal's: it never relays an upstream's own text. The shell builds the page, so it looks
+ * like the consent the user just saw and posts where consent posts.
+ */
+export interface SignInRetry {
+	retry: { message: string }
+}
 
-export type SignInStepResult<P> = SignInPage | SignInRefusal | { finish: SignInIdentity<P> }
+export type SignInBeginResult = SignInPage | SignInRefusal | SignInRetry
+
+export type SignInStepResult<P> =
+	| SignInPage
+	| SignInRefusal
+	| SignInRetry
+	| { finish: SignInIdentity<P> }
+
+/** What `begin` is handed. */
+export interface SignInBeginInput {
+	/** This flow's nonce. Send it upstream as the OAuth `state`, or put it in a page's form. */
+	state: string
+	/**
+	 * The consent page's choice the user pressed, one of `approvalDialog.choices`' values, already
+	 * checked against them. Undefined when the page offers no choices.
+	 */
+	choice?: string
+}
 
 export interface SignInStepInput {
 	/** This flow's nonce. Send it upstream as the OAuth `state`, or put it in a page's form. */
@@ -134,7 +161,7 @@ export interface SignInStep<TEnv, P> {
  */
 export interface SignInAdapter<TEnv, P extends A, A = P> {
 	/** Runs once the user has approved the client. Usually a redirect upstream. */
-	readonly begin: (c: SignInContext<TEnv>, input: { state: string }) => Awaitable<SignInBeginResult>
+	readonly begin: (c: SignInContext<TEnv>, input: SignInBeginInput) => Awaitable<SignInBeginResult>
 	readonly steps: readonly SignInStep<TEnv, P>[]
 	/**
 	 * Asked at every door — both `/authorize` routes and every step — before anything else, so a
@@ -251,6 +278,67 @@ const text = (message: string, status: number) =>
 	new Response(message, { status, headers: { 'Content-Type': 'text/plain; charset=UTF-8' } })
 
 /**
+ * The GET /authorize URL that would have produced an authorization request, for handing back to
+ * `parseAuthRequest`, or undefined when the request names no client or redirect URI to check.
+ *
+ * The whole request, not only the client and URI: since 1.x the provider refuses a query without
+ * a response type, or without the PKCE challenge a public client must send, before it would say
+ * anything about the rest. `resource` is the provider's resolved value, which resolves to itself,
+ * so the audience survives the round trip.
+ */
+const authorizeUrl = <TEnv>(
+	c: HonoContext<TEnv>,
+	request: Record<string, unknown>,
+): URL | undefined => {
+	const { clientId, redirectUri } = request
+	if (
+		typeof clientId !== 'string' ||
+		!clientId ||
+		typeof redirectUri !== 'string' ||
+		!redirectUri
+	) {
+		return undefined
+	}
+
+	const url = new URL('/authorize', c.req.url)
+	const fields: [string, unknown][] = [
+		['response_type', request.responseType],
+		['client_id', clientId],
+		['redirect_uri', redirectUri],
+		['scope', Array.isArray(request.scope) ? request.scope.join(' ') : request.scope],
+		['state', request.state],
+		['code_challenge', request.codeChallenge],
+		['code_challenge_method', request.codeChallengeMethod],
+		['resource', request.resource],
+	]
+	for (const [name, value] of fields) {
+		if (typeof value === 'string' && value) url.searchParams.set(name, value)
+	}
+	return url
+}
+
+/**
+ * Sends an authorization request that came back through the unsigned consent form, or out of a
+ * flow, back through the provider's own checks: the one place either is trusted again. Returns
+ * the GET /authorize URL and the validated request, or `validated` undefined when the provider
+ * refused it (logged with `what`), or undefined when the request names nothing to check.
+ */
+const revalidate = async <TEnv>(
+	c: HonoContext<TEnv>,
+	request: Record<string, unknown>,
+	what: string,
+): Promise<{ url: URL; validated?: AuthRequest } | undefined> => {
+	const url = authorizeUrl(c, request)
+	if (!url) return undefined
+	try {
+		return { url, validated: await c.env.OAUTH_PROVIDER.parseAuthRequest(new Request(url)) }
+	} catch (error) {
+		console.warn(`parseAuthRequest rejected ${what}:`, reasonFor(error))
+		return { url }
+	}
+}
+
+/**
  * Answers the dialog's Cancel the way RFC 6749 §4.1.2.1 answers a refusal: back to the client's
  * redirect URI with `error=access_denied`, the client's own `state` and the issuer, so the client
  * learns the user declined and can close the window rather than wait on one that never finishes.
@@ -270,38 +358,8 @@ const declineAuthorization = async <TEnv>(
 	c: HonoContext<TEnv>,
 	request: Record<string, unknown>,
 ): Promise<Response> => {
-	const { clientId, redirectUri } = request
-	if (
-		typeof clientId !== 'string' ||
-		!clientId ||
-		typeof redirectUri !== 'string' ||
-		!redirectUri
-	) {
-		return text('Invalid request', 400)
-	}
-
-	// The whole request, not only the client and URI: since 1.x the provider refuses a query
-	// without a response type, or without the PKCE challenge a public client must send, before it
-	// would say anything about where a refusal may go.
-	const check = new URL('/authorize', c.req.url)
-	const fields: [string, unknown][] = [
-		['response_type', request.responseType],
-		['client_id', clientId],
-		['redirect_uri', redirectUri],
-		['scope', Array.isArray(request.scope) ? request.scope.join(' ') : request.scope],
-		['state', request.state],
-		['code_challenge', request.codeChallenge],
-		['code_challenge_method', request.codeChallengeMethod],
-		['resource', request.resource],
-	]
-	for (const [name, value] of fields) {
-		if (typeof value === 'string' && value) check.searchParams.set(name, value)
-	}
-	let validated: AuthRequest
-	try {
-		validated = await c.env.OAUTH_PROVIDER.parseAuthRequest(new Request(check))
-	} catch (error) {
-		console.warn('parseAuthRequest rejected a declined request:', reasonFor(error))
+	const validated = (await revalidate(c, request, 'a declined request'))?.validated
+	if (!validated) {
 		return text('Invalid request', 400)
 	}
 
@@ -394,6 +452,22 @@ export const createSignInHandler = <TEnv extends SignInSecrets, P extends A, A>(
 		seen.add(key)
 	}
 
+	// Checked here, where the consumer's module builds the handler, so a bad value fails the deploy
+	// rather than every authorization. A value is posted and compared as written, so it is kept to
+	// characters that read the same everywhere, and two equal values would make one button
+	// unreachable.
+	const choices = options.approvalDialog.choices
+	const choiceValues = new Set<string>()
+	if (choices?.length === 0) {
+		throw new TypeError('approvalDialog.choices is empty; leave it out to show Continue')
+	}
+	for (const { value } of choices ?? []) {
+		if (!/^[a-z0-9-]{1,32}$/.test(value) || choiceValues.has(value)) {
+			throw new TypeError(`approvalDialog.choices has an invalid or repeated value: ${value}`)
+		}
+		choiceValues.add(value)
+	}
+
 	const app = new Hono<{ Bindings: SignInBindings<TEnv> }>()
 
 	// Every response refuses framing, error pages included, not only the html pages that need it
@@ -418,6 +492,61 @@ export const createSignInHandler = <TEnv extends SignInSecrets, P extends A, A>(
 	}
 
 	/**
+	 * The consent page again, for an authorization request whose sign-in failed in a way the user
+	 * can retry, with the adapter's message above the buttons. It ends the flow: the cookie is
+	 * cleared, and pressing a button starts a new one through POST /authorize like any consent.
+	 *
+	 * The request goes back through `parseAuthRequest` before the page says where the user goes
+	 * back to, because on the POST path it came from the unsigned consent form and the page states
+	 * that as fact. When it validates, the page also rewrites its history entry to the GET
+	 * /authorize URL that renders it, so a reload starts over the way that URL always does rather
+	 * than repeating a step whose flow is gone, and a callback's query leaves the history. Starting
+	 * over is consent, except for a client already approved on a page without choices, which goes
+	 * straight to sign-in exactly as pressing Continue would. When the request doesn't validate,
+	 * neither happens, since reloading that URL would answer the provider's error.
+	 */
+	const retryPage = async (
+		c: HonoContext<TEnv>,
+		request: Record<string, unknown>,
+		message: string,
+		headers = new Headers(),
+	): Promise<Response> => {
+		const { clientId } = request
+		const [checked, client] = await Promise.all([
+			revalidate(c, request, 'a request being retried'),
+			typeof clientId === 'string' && clientId
+				? c.env.OAUTH_PROVIDER.lookupClient(clientId).catch((error: unknown) => {
+						console.warn(
+							'The client of a request being retried could not be looked up:',
+							reasonFor(error),
+						)
+						return null
+					})
+				: null,
+		])
+		const validated = checked?.validated
+
+		// Built for /authorize rather than this step's path, so the form posts where consent posts.
+		const page = renderConsentAgain(
+			new Request(new URL('/authorize', c.req.url)),
+			{
+				client,
+				server: options.approvalDialog,
+				redirectUri: validated?.redirectUri,
+				state: { oauthReqInfo: validated ?? request },
+			},
+			{
+				error: message,
+				historyUrl:
+					validated && checked ? `${checked.url.pathname}${checked.url.search}` : undefined,
+			},
+		)
+		for (const [name, value] of page.headers) headers.set(name, value)
+		headers.append('Set-Cookie', flowCookie('', 0))
+		return new Response(page.body, { headers, status: 200 })
+	}
+
+	/**
 	 * Starts a flow for an approved client: mints the nonce, asks the adapter where to send the
 	 * user, and seals the record into this browser's cookie.
 	 *
@@ -430,18 +559,22 @@ export const createSignInHandler = <TEnv extends SignInSecrets, P extends A, A>(
 		c: HonoContext<TEnv>,
 		request: Record<string, unknown>,
 		approvalHeaders: Record<string, string> = {},
+		choice?: string,
 	): Promise<Response> => {
 		const nonce = crypto.randomUUID()
 
 		let begun: SignInBeginResult
 		try {
-			begun = await adapter.begin(adapterContext(c), { state: nonce })
+			begun = await adapter.begin(adapterContext(c), { state: nonce, choice })
 		} catch (error) {
 			console.error('Sign-in could not begin:', reasonFor(error))
 			return text('Sign-in failed', 502)
 		}
 		if ('refuse' in begun) {
 			return text(begun.refuse.message, begun.refuse.status)
+		}
+		if ('retry' in begun) {
+			return retryPage(c, request, begun.retry.message, new Headers(approvalHeaders))
 		}
 
 		// Guarded because on POST /authorize the request came out of a form body, with nothing
@@ -565,7 +698,11 @@ export const createSignInHandler = <TEnv extends SignInSecrets, P extends A, A>(
 			return text('Invalid request', 400)
 		}
 
-		if (await clientIdAlreadyApproved(c.req.raw, clientId, c.env.COOKIE_ENCRYPTION_KEY)) {
+		// With choices the choice is made on this page, so an approved client sees it too.
+		if (
+			!choices &&
+			(await clientIdAlreadyApproved(c.req.raw, clientId, c.env.COOKIE_ENCRYPTION_KEY))
+		) {
 			return startFlow(c, { ...oauthReqInfo })
 		}
 
@@ -616,9 +753,23 @@ export const createSignInHandler = <TEnv extends SignInSecrets, P extends A, A>(
 			return declineAuthorization(c, state.oauthReqInfo)
 		}
 
+		// With choices an approval names one, and begin is told which. A form without one, or with a
+		// value the page no longer offers, is most likely a consent tab left open across the deploy
+		// that added or changed the choices, so it gets the current page rather than a bare 400, and
+		// no approval cookie: the user hasn't approved what this page now asks. Without choices a
+		// posted `choice` means nothing and is ignored.
+		let choice: string | undefined
+		if (choices) {
+			choice = approval.choice
+			if (!choiceValues.has(choice ?? '')) {
+				console.warn('An approval named no choice the consent page offers')
+				return retryPage(c, { ...state.oauthReqInfo }, 'Choose how to sign in to continue.')
+			}
+		}
+
 		// The approval cookie rides on this redirect alongside the flow cookie, which is the whole
 		// point of having approved: without it the next authorization asks again.
-		return startFlow(c, { ...state.oauthReqInfo }, approval.headers)
+		return startFlow(c, { ...state.oauthReqInfo }, approval.headers, choice)
 	}
 
 	app.post('/authorize', (c) => answerApproval(c, false))
@@ -686,6 +837,7 @@ export const createSignInHandler = <TEnv extends SignInSecrets, P extends A, A>(
 			}
 			if ('finish' in result) return finish(c, record, result.finish)
 			if ('refuse' in result) return text(result.refuse.message, result.refuse.status)
+			if ('retry' in result) return retryPage(c, record.request, result.retry.message)
 
 			const next: FlowRecord = { ...record, data: result.data ?? record.data }
 			let sealed: string

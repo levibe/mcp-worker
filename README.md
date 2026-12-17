@@ -134,7 +134,25 @@ approvalDialog: {
 },
 ```
 
-`ConsentServer` documents every field. Client-supplied values are escaped and a client appears only by the name it gave itself; a client with no name gets a warning to close the window unless the user started the connection. `logo` takes an https URL or a `data:image/…` URL; inline it to keep the page from loading anything from elsewhere. Claude and ChatGPT show their own icons by default (`KNOWN_CLIENTS`); `knownClients` replaces that list, so spread `KNOWN_CLIENTS` into yours to keep them. It matches the redirect URI the provider validated, never the name. The markup fields (`icon`, `brandMark`, `decoration`) and configured URLs go into the page as written, so keep them to your own constants.
+`ConsentServer` documents every field. Client-supplied values are escaped and a client appears only by the name it gave itself; a client with no name gets a warning to close the window unless the user started the connection. `logo` takes an https URL or a `data:image/…` URL; inline it to keep the page from loading anything from elsewhere. Claude and ChatGPT show their own icons by default (`KNOWN_CLIENTS`); `knownClients` replaces that list, so spread `KNOWN_CLIENTS` into yours to keep them. It matches the redirect URI the provider validated, never the name. The markup fields (`icon`, `brandMark`, `decoration`, a choice's `icon`) and configured URLs go into the page as written, so keep them to your own constants.
+
+### Choices
+
+When a sign-in starts with a choice, such as which identity provider to use, `choices` puts it on the consent page: one button per choice in place of Continue, so the user consents and picks in one press.
+
+```ts
+approvalDialog: {
+	name: 'My App',
+	choices: [
+		{ value: 'google', label: 'Continue with Google', icon: GOOGLE_ICON },
+		{ value: 'apple', label: 'Continue with Apple', icon: APPLE_ICON },
+	],
+	nextStep: 'Use the account with the same email as your My App account.',
+	nextStepDetail: 'Longer guidance, behind an info tip.',
+},
+```
+
+`begin` receives the pressed value as `choice`, already checked against the list. A form naming no choice, or one no longer offered (such as a consent tab left open across the deploy that added choices), gets the page again and `begin` does not run. Values are lowercase letters, digits and hyphens, up to 32 characters, and unique, or `createSignInHandler` throws. With choices set, an already-approved client still sees the page, since the choice is made there. With choices, `nextStep` sits under the buttons as a note.
 
 ## Sign-in
 
@@ -145,6 +163,7 @@ import type { SignInAdapter } from '@levibe/mcp-worker'
 
 export const mySignIn: SignInAdapter<MySecrets, MyProps> = {
 	// After consent. `state` is this flow's nonce: send it upstream, or put it in your page's form.
+	// `choice` is the consent page's pressed choice, when `approvalDialog.choices` is set.
 	begin: (c, { state }) => ({ redirect: upstreamAuthorizeUrl(c.env, state) }),
 	steps: [
 		{
@@ -159,7 +178,7 @@ export const mySignIn: SignInAdapter<MySecrets, MyProps> = {
 }
 ```
 
-The shell owns consent, the flow cookie, the nonce check and every response, so an adapter cannot skip them. Steps return descriptors, not `Response`s: `{ redirect }` or `{ html }` (either may carry `data`, which the shell keeps in the sealed flow cookie for the next step), `{ refuse: { status, message } }` with a fixed message, or `{ finish }`. A step that throws answers a fixed 502. `userId` must not contain `:`, which the OAuth provider's token format uses as a separator.
+The shell owns consent, the flow cookie, the nonce check and every response, so an adapter cannot skip them. Steps return descriptors, not `Response`s: `{ redirect }` or `{ html }` (either may carry `data`, which the shell keeps in the sealed flow cookie for the next step), `{ refuse: { status, message } }` with a fixed message, `{ retry: { message } }`, or `{ finish }`. `retry`, from `begin` or a step, shows the consent page again for the same authorization request with the message above the buttons and ends the flow; use it for a failure the user can try again, such as cancelling at the upstream. Its message is fixed wording too, never the upstream's. A step that throws answers a fixed 502. `userId` must not contain `:`, which the OAuth provider's token format uses as a separator.
 
 Every grant's props are an envelope, `{ user: { id, label }, upstream }`, where `upstream` is the adapter's own props. `createClient` receives them as its second argument, and a tool reads them through `getMcpAuthContext()`.
 
