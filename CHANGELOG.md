@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## [Unreleased]
 
+### Fixed
+
+- A consent page `decoration` shows in front of the `backdrop` again; since 0.8.0 the backdrop covered it.
+
 ## [0.8.0] - 2026-12-17
 
 ### Added
