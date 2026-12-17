@@ -22,8 +22,13 @@ export type { GoogleHandlerSecrets, GoogleProps, GoogleSignInOptions } from './g
 export { fetchUpstreamAuthToken, getUpstreamAuthorizeUrl } from './upstream'
 export {
 	clientIdAlreadyApproved,
+	parseApprovalDecision,
 	parseRedirectApproval,
 	renderApprovalDialog,
 } from './workers-oauth-utils'
-export type { ApprovalDialogOptions, ParsedApprovalResult } from './workers-oauth-utils'
+export type {
+	ApprovalDecision,
+	ApprovalDialogOptions,
+	ParsedApprovalResult,
+} from './workers-oauth-utils'
 export { decodeBase64Json, decodeBase64Utf8, encodeBase64Json, encodeBase64Utf8 } from './base64'

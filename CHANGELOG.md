@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## [Unreleased]
 
+### Added
+
+- `parseApprovalDecision`, which reads the approval dialog's form and says whether it was approved or declined.
+
 ### Changed
 
 - **Breaking:** requires `@cloudflare/workers-oauth-provider` 1.4.2 or later. Existing sessions keep working; see the README's "Upgrading to 0.7".
@@ -17,6 +21,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 - Accepts `hono` 5 as well as 4.
 - A plain-http request to a non-local hostname is redirected to https.
 - An authorization request refused after its client and redirect URI were validated is sent back to that client with the OAuth error, instead of a 400 page.
+- **Breaking:** Cancel on `renderApprovalDialog` now posts the form to `<dialog path>/deny` with `decision=deny`. If you handle that form yourself, route that path and read it with `parseApprovalDecision`; `parseRedirectApproval` throws on a decline. `createSignInHandler` already handles it.
+
+### Fixed
+
+- Cancel on the approval dialog sends the browser back to the client with `access_denied`; it previously did nothing in a popup, and the client never learned the user declined.
 
 ## [0.6.0] - 2026-12-16
 

@@ -3,6 +3,7 @@ import type { ClientInfo } from '@cloudflare/workers-oauth-provider'
 import { decodeBase64Json, decodeBase64Utf8, encodeBase64Json, encodeBase64Utf8 } from './base64'
 import {
 	clientIdAlreadyApproved,
+	parseApprovalDecision,
 	parseRedirectApproval,
 	renderApprovalDialog,
 } from './workers-oauth-utils'
@@ -241,11 +242,21 @@ describe('renderApprovalDialog state encoding', () => {
 	})
 })
 
-/** The POST /authorize form submission exactly as the approval dialog produces it. */
-const approvalRequest = (state: unknown, origin: string | null = 'https://example.com'): Request =>
+/**
+ * The POST /authorize form submission as the approval dialog produces it. `decision` is the
+ * button that submitted it; null is a dialog rendered before Cancel became a submit button.
+ */
+const approvalRequest = (
+	state: unknown,
+	origin: string | null = 'https://example.com',
+	decision: string | null = 'approve',
+): Request =>
 	new Request('https://example.com/authorize', {
 		method: 'POST',
-		body: new URLSearchParams({ state: encodeBase64Json(state) }),
+		body: new URLSearchParams({
+			state: encodeBase64Json(state),
+			...(decision === null ? {} : { decision }),
+		}),
 		headers: origin === null ? {} : { Origin: origin },
 	})
 
@@ -299,5 +310,111 @@ describe('parseRedirectApproval', () => {
 		const cookie = result.headers['Set-Cookie']
 		const value = cookie.match(new RegExp(`${COOKIE_NAME}=([^;]+)`))![1]
 		expect(JSON.parse(decodeBase64Utf8(value.split('.')[1]))).toEqual(['client-a'])
+	})
+})
+
+describe('parseApprovalDecision', () => {
+	const state = { oauthReqInfo: { clientId: 'client-a' } }
+
+	// A client the user turned down must not land in the approval list, or the next
+	// authorization would skip the dialog and go straight to sign-in for it.
+	it('hands back the state of a decline without minting an approval cookie', async () => {
+		const result = await parseApprovalDecision(approvalRequest(state, undefined, 'deny'), SECRET)
+
+		expect(result).toEqual({ decision: 'deny', state })
+	})
+
+	it('signs the clientId into the Set-Cookie of an approval', async () => {
+		const result = await parseApprovalDecision(approvalRequest(state), SECRET)
+
+		expect(result.decision).toBe('approve')
+		expect(result.decision === 'approve' && result.headers['Set-Cookie']).toContain(
+			`${COOKIE_NAME}=`,
+		)
+	})
+
+	// A dialog left open in a tab across the deploy has one unnamed submit button, and what it
+	// meant was always "approve".
+	it('reads a form with no decision as an approval', async () => {
+		const result = await parseApprovalDecision(approvalRequest(state, undefined, null), SECRET)
+
+		expect(result.decision).toBe('approve')
+	})
+
+	it('refuses a decision that is neither approve nor deny', async () => {
+		vi.spyOn(console, 'error').mockImplementation(() => {})
+
+		await expect(
+			parseApprovalDecision(approvalRequest(state, undefined, 'maybe'), SECRET),
+		).rejects.toThrow("Failed to parse approval form: Invalid 'decision' in form data.")
+	})
+
+	// A cross-site decline is harmless next to a cross-site approval, but it still sends the
+	// browser to a client's redirect URI, so it answers to the same Origin check.
+	it('refuses a decline from another site', async () => {
+		await expect(
+			parseApprovalDecision(approvalRequest(state, 'https://attacker.example', 'deny'), SECRET),
+		).rejects.toThrow('Approval was not submitted from this origin.')
+	})
+})
+
+describe('parseRedirectApproval and the Cancel button', () => {
+	// A caller of the older parse reads everything it returns as an approval, so returning a
+	// decline would turn Cancel into Approve. Throwing makes such a caller fail closed.
+	it('refuses a decline rather than reading it as an approval', async () => {
+		const state = { oauthReqInfo: { clientId: 'client-a' } }
+
+		await expect(
+			parseRedirectApproval(approvalRequest(state, undefined, 'deny'), SECRET),
+		).rejects.toThrow('The approval form was submitted as a refusal.')
+	})
+})
+
+describe('renderApprovalDialog buttons', () => {
+	// Cancel was `onclick="window.history.back()"`, which in a popup has nowhere to go. As a
+	// submit it reaches POST /authorize/deny, where a decline is answered on the client's redirect
+	// URI.
+	it('submits Cancel as a decline and Approve as an approval', async () => {
+		const response = renderApprovalDialog(new Request('https://mcp.example.com/authorize'), {
+			client: null,
+			server: { name: 'Test Server' },
+			state: { oauthReqInfo: { clientId: 'client-a' } },
+		})
+		const html = await response.text()
+
+		expect(html).toMatch(/<button type="submit" name="decision" value="deny"[^>]*>Cancel</)
+		expect(html).toMatch(/<button type="submit" name="decision" value="approve"[^>]*>Approve</)
+		expect(html).not.toContain('history.back')
+	})
+
+	// A handler that reads only `state` would read a decline posted to the approval path as an
+	// approval, so Cancel goes where such a handler has no route: a 404 approves nothing.
+	it("posts Cancel to the deny path and Approve to the dialog's own", async () => {
+		const response = renderApprovalDialog(new Request('https://mcp.example.com/authorize'), {
+			client: null,
+			server: { name: 'Test Server' },
+			state: { oauthReqInfo: { clientId: 'client-a' } },
+		})
+		const html = await response.text()
+
+		expect(html).toContain('<form method="post" action="/authorize">')
+		expect(html).toMatch(/<button[^>]*formaction="\/authorize\/deny"[^>]*>Cancel</)
+		expect(html).not.toMatch(/<button[^>]*formaction[^>]*>Approve</)
+	})
+
+	// `//deny` would be the protocol-relative URL https://deny/, posting the state off-origin.
+	it.each([
+		['/', '/deny'],
+		['/authorize/', '/authorize/deny'],
+		['/authorize//', '/authorize/deny'],
+	])('posts Cancel from a dialog at %s to %s', async (path, deny) => {
+		const response = renderApprovalDialog(new Request(`https://mcp.example.com${path}`), {
+			client: null,
+			server: { name: 'Test Server' },
+			state: { oauthReqInfo: { clientId: 'client-a' } },
+		})
+		const html = await response.text()
+
+		expect(html).toContain(`formaction="${deny}"`)
 	})
 })

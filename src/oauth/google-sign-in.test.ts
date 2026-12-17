@@ -18,7 +18,7 @@ import { createSignInHandler } from './sign-in-handler'
 import { FLOW_COOKIE, flowExpiry, openFlow, sealFlow } from './flow-cookie'
 import {
 	clientIdAlreadyApproved,
-	parseRedirectApproval,
+	parseApprovalDecision,
 	renderApprovalDialog,
 } from './workers-oauth-utils'
 
@@ -29,7 +29,7 @@ import {
 // recognise without parsing a page of HTML.
 vi.mock('./workers-oauth-utils', () => ({
 	clientIdAlreadyApproved: vi.fn(),
-	parseRedirectApproval: vi.fn(),
+	parseApprovalDecision: vi.fn(),
 	renderApprovalDialog: vi.fn(),
 }))
 
@@ -135,8 +135,8 @@ const authorizeEnv = (overrides: Record<string, unknown> = {}) =>
 const authorize = (env = authorizeEnv(), origin = workerOrigin) =>
 	GoogleHandler.request(`${origin}/authorize`, undefined, env)
 
-const approve = (env = authorizeEnv(), origin = workerOrigin) =>
-	GoogleHandler.request(`${origin}/authorize`, { method: 'POST' }, env)
+const approve = (env = authorizeEnv(), origin = workerOrigin, path = '/authorize') =>
+	GoogleHandler.request(`${origin}${path}`, { method: 'POST' }, env)
 
 /** The Google consent URL a 302 points at, ready to be read parameter by parameter. */
 const googleUrl = (response: Response) => new URL(response.headers.get('location') ?? '')
@@ -724,7 +724,7 @@ describe('GET /callback', () => {
 		// The approval submit must go nowhere either: a dialog rendered before the secret was
 		// cleared can still be submitted after.
 		it('refuses at POST /authorize before the approval is parsed', async () => {
-			vi.mocked(parseRedirectApproval).mockClear()
+			vi.mocked(parseApprovalDecision).mockClear()
 			const response = await StrictHandler.request(
 				`${workerOrigin}/authorize`,
 				{ method: 'POST' },
@@ -732,7 +732,7 @@ describe('GET /callback', () => {
 			)
 
 			expect(response.status).toBe(503)
-			expect(parseRedirectApproval).not.toHaveBeenCalled()
+			expect(parseApprovalDecision).not.toHaveBeenCalled()
 		})
 
 		it('admits a listed address exactly as the lenient handler does', async () => {
@@ -857,9 +857,10 @@ describe('/authorize', () => {
 		vi.mocked(renderApprovalDialog)
 			.mockReset()
 			.mockImplementation(() => new Response('<approval dialog>'))
-		vi.mocked(parseRedirectApproval)
+		vi.mocked(parseApprovalDecision)
 			.mockReset()
 			.mockResolvedValue({
+				decision: 'approve',
 				state: { oauthReqInfo: authRequest },
 				headers: { 'set-cookie': 'mcp_approved_clients=signed; Path=/' },
 			})
@@ -973,7 +974,11 @@ describe('/authorize', () => {
 
 	describe('POST /authorize', () => {
 		it('answers 400 when the approval carries no authorization request', async () => {
-			vi.mocked(parseRedirectApproval).mockResolvedValue({ state: {}, headers: {} })
+			vi.mocked(parseApprovalDecision).mockResolvedValue({
+				decision: 'approve',
+				state: {},
+				headers: {},
+			})
 
 			const response = await approve()
 
@@ -982,7 +987,7 @@ describe('/authorize', () => {
 		})
 
 		// This route is the cheapest of the three to reach: no Google sign-in, no valid cookie,
-		// just a POST. parseRedirectApproval throws on a state that is absent, not a string, not
+		// just a POST. parseApprovalDecision throws on a state that is absent, not a string, not
 		// base64 JSON, or carries no clientId, and every one of those was a bare 500 anyone could
 		// produce on demand.
 		//
@@ -1000,7 +1005,7 @@ describe('/authorize', () => {
 				['the state is not base64 JSON', new Error('Failed to parse approval form: bad input')],
 				['a non-Error is thrown', 'a bare string'],
 			])('answers 400 rather than 500 when %s', async (_label, thrown) => {
-				vi.mocked(parseRedirectApproval).mockRejectedValue(thrown)
+				vi.mocked(parseApprovalDecision).mockRejectedValue(thrown)
 
 				const response = await approve()
 
@@ -1010,14 +1015,14 @@ describe('/authorize', () => {
 
 			it('logs the real reason without relaying it to the caller', async () => {
 				const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
-				vi.mocked(parseRedirectApproval).mockRejectedValue(
+				vi.mocked(parseApprovalDecision).mockRejectedValue(
 					new Error('Failed to parse approval form: not base64'),
 				)
 
 				const response = await approve()
 
 				expect(warn).toHaveBeenCalledWith(
-					'parseRedirectApproval rejected the request:',
+					'parseApprovalDecision rejected the request:',
 					'Failed to parse approval form: not base64',
 				)
 				await expect(response.text()).resolves.not.toContain('base64')
@@ -1028,7 +1033,8 @@ describe('/authorize', () => {
 		// approval. Opening the flow cookie back up is what proves it round-tripped rather than
 		// merely failed to throw.
 		it('redirects when the approval carries text beyond Latin-1', async () => {
-			vi.mocked(parseRedirectApproval).mockResolvedValue({
+			vi.mocked(parseApprovalDecision).mockResolvedValue({
+				decision: 'approve',
 				state: { oauthReqInfo: { ...authRequest, state: 'Āé😀' } },
 				headers: {},
 			})
@@ -1041,13 +1047,14 @@ describe('/authorize', () => {
 			expect(record.request).toMatchObject({ state: 'Āé😀' })
 		})
 
-		// What is left for the guard is a backstop. Nothing parseRedirectApproval can decode out
+		// What is left for the guard is a backstop. Nothing parseApprovalDecision can decode out
 		// of a form makes JSON.stringify throw, so driving the catch takes a value JSON refuses
 		// outright — and that is the point of keeping the test: whatever manages to throw at the
 		// seal next, the answer has to be this 400, never a bare 500.
 		it('answers 400 when the approval cannot be sealed into the flow cookie', async () => {
 			const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
-			vi.mocked(parseRedirectApproval).mockResolvedValue({
+			vi.mocked(parseApprovalDecision).mockResolvedValue({
+				decision: 'approve',
 				state: { oauthReqInfo: { ...authRequest, state: BigInt(1) } },
 				headers: {},
 			})
@@ -1062,7 +1069,7 @@ describe('/authorize', () => {
 			)
 		})
 
-		// The headers parseRedirectApproval hands back are the approval cookie, which is the whole
+		// The headers parseApprovalDecision hands back are the approval cookie, which is the whole
 		// point of having approved: without it riding along on this redirect the next authorization
 		// asks again. Nothing about the redirect itself would look wrong if it were dropped, so the
 		// assertion on set-cookie is doing work the status and location cannot.
@@ -1074,7 +1081,7 @@ describe('/authorize', () => {
 		it('redirects to Google carrying both the approval cookie and the flow cookie', async () => {
 			const response = await approve()
 
-			expect(parseRedirectApproval).toHaveBeenCalledWith(expect.any(Request), 'test-cookie-secret')
+			expect(parseApprovalDecision).toHaveBeenCalledWith(expect.any(Request), 'test-cookie-secret')
 			expect(response.status).toBe(302)
 			expect(googleUrl(response).hostname).toBe('accounts.google.com')
 
@@ -1082,6 +1089,202 @@ describe('/authorize', () => {
 			expect(cookies).toContain('mcp_approved_clients=signed; Path=/')
 			expect(cookies).toHaveLength(2)
 			expect(cookies.some((cookie) => cookie.startsWith(`${FLOW_COOKIE}=`))).toBe(true)
+		})
+
+		// Cancel used to be `history.back()`, which in the popup a client opens has nowhere to go,
+		// and even where it went somewhere the client was left waiting on a window that never
+		// answered. A refusal is answered on the client's own redirect URI, so the client can close
+		// the window and say the user declined.
+		describe('a decline', () => {
+			const decline = (oauthReqInfo: AuthRequest = authRequest) => {
+				vi.mocked(parseApprovalDecision).mockResolvedValue({
+					decision: 'deny',
+					state: { oauthReqInfo },
+				})
+				parseAuthRequest.mockResolvedValue(oauthReqInfo)
+				return approve()
+			}
+
+			it('redirects to the client with access_denied and its own state', async () => {
+				const response = await decline()
+
+				expect(response.status).toBe(302)
+				const location = new URL(response.headers.get('location') ?? '')
+				expect(`${location.origin}${location.pathname}`).toBe(authRequest.redirectUri)
+				expect(location.searchParams.get('error')).toBe('access_denied')
+				expect(location.searchParams.get('state')).toBe('client-state')
+			})
+
+			// No approval cookie, or the next authorization would skip the dialog for a client the
+			// user just turned down; and no flow cookie, since no sign-in starts.
+			it('sets no cookie and starts no sign-in', async () => {
+				const response = await decline()
+
+				expect(response.headers.getSetCookie()).toEqual([])
+			})
+
+			// The form's state is unsigned, so the redirect URI in it is the submitter's claim until
+			// the provider checks it against the client's registration. Answering 400 rather than
+			// redirecting is what keeps Cancel from being an open redirect.
+			it('re-checks the redirect URI with the provider before redirecting', async () => {
+				await decline()
+
+				const checked = new URL(parseAuthRequest.mock.calls[0]![0].url)
+				expect(checked.searchParams.get('client_id')).toBe('test-client')
+				expect(checked.searchParams.get('redirect_uri')).toBe(authRequest.redirectUri)
+			})
+
+			// Since 1.x the provider refuses a query missing the response type, or a public client's
+			// PKCE challenge, before it judges the redirect URI, so the replay has to be the whole
+			// request GET /authorize parsed.
+			it('replays the whole original request to the provider', async () => {
+				await decline({
+					...authRequest,
+					codeChallenge: 'challenge',
+					codeChallengeMethod: 'S256',
+					resource: 'https://mcp.example.com/mcp',
+				})
+
+				const checked = new URL(parseAuthRequest.mock.calls[0]![0].url)
+				expect(Object.fromEntries(checked.searchParams)).toEqual({
+					response_type: 'code',
+					client_id: 'test-client',
+					redirect_uri: authRequest.redirectUri,
+					scope: 'profile email',
+					state: 'client-state',
+					code_challenge: 'challenge',
+					code_challenge_method: 'S256',
+					resource: 'https://mcp.example.com/mcp',
+				})
+			})
+
+			// The form's state is unsigned, so the scope can arrive as the query's own string rather
+			// than the parsed array; either way the provider sees what GET /authorize saw.
+			it('replays a scope that arrives as a string unchanged', async () => {
+				await decline({ ...authRequest, scope: 'profile email' as unknown as string[] })
+
+				const checked = new URL(parseAuthRequest.mock.calls[0]![0].url)
+				expect(checked.searchParams.get('scope')).toBe('profile email')
+			})
+
+			// RFC 9207: a client that checks the issuer on error responses refuses one without it.
+			it('names the issuer the provider recorded', async () => {
+				const response = await decline({ ...authRequest, issuer: 'https://mcp.example.com' })
+
+				const location = new URL(response.headers.get('location') ?? '')
+				expect(location.searchParams.get('iss')).toBe('https://mcp.example.com')
+			})
+
+			// What the provider returns is what was validated, so the redirect is built from that
+			// and never from the form.
+			it('redirects to the URI the provider returned, not the one the form carried', async () => {
+				vi.mocked(parseApprovalDecision).mockResolvedValue({
+					decision: 'deny',
+					state: {
+						oauthReqInfo: { ...authRequest, redirectUri: 'https://attacker.example/catch' },
+					},
+				})
+				parseAuthRequest.mockResolvedValue(authRequest)
+
+				const response = await approve()
+
+				const location = new URL(response.headers.get('location') ?? '')
+				expect(location.hostname).toBe('client.example.com')
+			})
+
+			it('answers 400 and redirects nowhere when the provider refuses the redirect URI', async () => {
+				const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+				vi.mocked(parseApprovalDecision).mockResolvedValue({
+					decision: 'deny',
+					state: {
+						oauthReqInfo: { ...authRequest, redirectUri: 'https://attacker.example/catch' },
+					},
+				})
+				parseAuthRequest.mockRejectedValue(new Error('Invalid redirect URI'))
+
+				const response = await approve()
+
+				expect(response.status).toBe(400)
+				await expect(response.text()).resolves.toBe('Invalid request')
+				expect(response.headers.get('location')).toBeNull()
+				expect(warn).toHaveBeenCalledWith(
+					'parseAuthRequest rejected a declined request:',
+					'Invalid redirect URI',
+				)
+			})
+
+			// The provider's check is a scheme test and a string comparison, so a registered URI it
+			// accepts can still be one URL refuses. That has to be the route's 400, not a bare 500.
+			it('answers 400 when the accepted redirect URI does not parse', async () => {
+				const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+
+				const response = await decline({ ...authRequest, redirectUri: 'http://' })
+
+				expect(response.status).toBe(400)
+				await expect(response.text()).resolves.toBe('Invalid request')
+				expect(warn).toHaveBeenCalledWith(
+					'A declined request carried a redirect URI that does not parse',
+				)
+			})
+
+			it('answers 400 when the request carries no redirect URI', async () => {
+				const response = await decline({ ...authRequest, redirectUri: '' })
+
+				expect(response.status).toBe(400)
+				expect(parseAuthRequest).not.toHaveBeenCalled()
+			})
+
+			// The deny path is what the dialog's Cancel posts to. It declines whatever the form's
+			// `decision` says, because declining is the outcome that cannot go wrong.
+			it('declines on the deny path even when the form says approve', async () => {
+				vi.mocked(parseApprovalDecision).mockResolvedValue({
+					decision: 'approve',
+					headers: { 'Set-Cookie': 'mcp_approved_clients=signed; Path=/' },
+					state: { oauthReqInfo: authRequest },
+				})
+
+				const response = await approve(authorizeEnv(), workerOrigin, '/authorize/deny')
+
+				expect(response.status).toBe(302)
+				expect(new URL(response.headers.get('location') ?? '').searchParams.get('error')).toBe(
+					'access_denied',
+				)
+				expect(response.headers.getSetCookie()).toEqual([])
+			})
+
+			it('checks the deny path the way it checks the approval path', async () => {
+				const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+				vi.mocked(parseApprovalDecision).mockRejectedValue(new Error('Invalid origin'))
+
+				const response = await approve(authorizeEnv(), workerOrigin, '/authorize/deny')
+
+				expect(response.status).toBe(400)
+				expect(warn).toHaveBeenCalledWith(
+					'parseApprovalDecision rejected the request:',
+					'Invalid origin',
+				)
+			})
+
+			it('leaves state off when the client sent none', async () => {
+				const response = await decline({ ...authRequest, state: '' })
+
+				const location = new URL(response.headers.get('location') ?? '')
+				expect(location.searchParams.has('state')).toBe(false)
+			})
+
+			// A registered URI can carry a query of its own; an `error` or `state` already in it
+			// would otherwise sit beside ours and the client could read either.
+			it('replaces OAuth parameters the registered URI already carries', async () => {
+				const response = await decline({
+					...authRequest,
+					redirectUri: 'https://client.example.com/oauth/callback?app=1&state=stale&error=x',
+				})
+
+				const location = new URL(response.headers.get('location') ?? '')
+				expect(location.searchParams.get('app')).toBe('1')
+				expect(location.searchParams.getAll('state')).toEqual(['client-state'])
+				expect(location.searchParams.getAll('error')).toEqual(['access_denied'])
+			})
 		})
 	})
 
