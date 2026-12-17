@@ -119,6 +119,12 @@ describe('consent page return line', () => {
 			'http://localhost:6274/oauth/callback',
 			'an app on this computer',
 		],
+		// A name that only starts like a loopback address is somebody's host.
+		[
+			'a host that starts with 127. by its name',
+			'https://127.example.com/callback',
+			'127.example.com',
+		],
 		[
 			'a custom scheme as this device',
 			'cursor://anysphere.cursor-mcp/oauth/callback',
@@ -227,9 +233,9 @@ describe('consent page theme and chrome', () => {
 			},
 		})
 
-		expect(html).toContain('background:url("data:image/svg+xml;base64,PHN2Zz4="),var(--page)')
+		expect(html).toContain('background:url("data:image/svg+xml;base64,PHN2Zz4=");')
 		expect(html).toContain(
-			`background:url("data:image/svg+xml;utf8,\\3c svg xmlns='http://www.w3.org/2000/svg'/>"),var(--page)`,
+			`background:url("data:image/svg+xml;utf8,\\3c svg xmlns='http://www.w3.org/2000/svg'/>")}`,
 		)
 	})
 
@@ -238,8 +244,10 @@ describe('consent page theme and chrome', () => {
 			server: { theme: { backdrop: { light: 'linear-gradient(white, mint)', dark: 'black' } } },
 		})
 
-		expect(html).toContain('background:linear-gradient(white, mint),var(--page)')
-		expect(html).toContain('@media (prefers-color-scheme:dark){body{background:black,var(--page)}}')
+		expect(html).toContain('html{background:var(--page)}')
+		expect(html).toContain('background:linear-gradient(white, mint);')
+		// A colour is valid only as the last layer, so the page colour is on `html`, not after it.
+		expect(html).toContain('@media (prefers-color-scheme:dark){body{background:black}}')
 	})
 
 	it('shows the footer, brand mark and links only when links are configured', async () => {

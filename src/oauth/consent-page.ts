@@ -292,7 +292,7 @@ const returnLabel = (redirectUri: string | undefined): string | undefined => {
 	try {
 		const { hostname, protocol } = new URL(redirectUri)
 		if (protocol !== 'http:' && protocol !== 'https:') return 'the app on this device'
-		if (hostname === 'localhost' || hostname === '[::1]' || /^127\./.test(hostname)) {
+		if (hostname === 'localhost' || hostname === '[::1]' || /^127(\.\d{1,3}){3}$/.test(hostname)) {
 			return 'an app on this computer'
 		}
 		return hostname
@@ -379,8 +379,9 @@ export const consentPage = (view: ConsentView): string => {
 <style>
 :root{color-scheme:light dark;${tokens}${SCALE}}
 *{box-sizing:border-box}
-body{margin:0;min-height:100dvh;display:flex;flex-direction:column;background:${backdropLight ? `${cssValue(backdropLight)},` : ''}var(--page);color:var(--text);font:16px/1.5 -apple-system,BlinkMacSystemFont,Pretendard,'Helvetica Neue',Helvetica,Arial,sans-serif}
-${backdropDark && backdropDark !== backdropLight ? `@media (prefers-color-scheme:dark){body{background:${cssValue(backdropDark)},var(--page)}}` : ''}
+html{background:var(--page)}
+body{margin:0;min-height:100dvh;display:flex;flex-direction:column;${backdropLight ? `background:${cssValue(backdropLight)};` : ''}color:var(--text);font:16px/1.5 -apple-system,BlinkMacSystemFont,Pretendard,'Helvetica Neue',Helvetica,Arial,sans-serif}
+${backdropDark && backdropDark !== backdropLight ? `@media (prefers-color-scheme:dark){body{background:${cssValue(backdropDark)}}}` : ''}
 main{box-sizing:border-box;width:100%;max-width:480px;margin:0 auto;padding:var(--spacing-7a) var(--spacing-5a) 0;display:flex;flex-direction:column;align-items:center;gap:var(--spacing-6)}
 .pair{display:flex;align-items:center;gap:var(--spacing-4a)}
 .link-line{width:var(--spacing-8);height:var(--spacing-1);background:radial-gradient(circle,var(--faint) 1px,transparent 1.5px) 0 50%/8px 100% repeat-x;opacity:.7}
@@ -404,7 +405,8 @@ h1{margin:0;font-size:30px;line-height:1.2;font-weight:700;letter-spacing:-.02em
 .area{flex:none;font-weight:600}
 .access{flex:1;min-width:0;font-size:14px;color:var(--muted);text-align:right}
 .info{flex:none;width:var(--spacing-7);height:var(--spacing-7);margin-right:calc(-1 * var(--spacing-3));margin-left:calc(-1 * var(--spacing-4a));border:0;border-radius:var(--radius-round);background:transparent;color:var(--faint);cursor:pointer;display:flex;align-items:center;justify-content:center}
-.info:hover{background:var(--secondary)}
+.info{position:relative;isolation:isolate}.info svg{opacity:.75}.info:hover svg{opacity:1}
+.info::before{content:'';position:absolute;inset:var(--spacing-3);z-index:-1;border-radius:inherit}.info:hover::before{background:var(--secondary)}
 .tip{margin:0;inset:auto;position-area:bottom span-left;margin-top:var(--spacing-2);width:var(--spacing-11);padding:var(--spacing-4) var(--spacing-4a);border:0;border-radius:var(--spacing-4a);background:var(--tip);color:var(--page);font-size:14px;line-height:1.4;box-shadow:0 10px 24px rgb(0 0 0/.18)}
 @supports not (position-area:bottom){.tip{inset:0;margin:auto;height:fit-content}}
 .limits{display:flex;gap:var(--spacing-4a);align-items:flex-start;padding-top:var(--spacing-5a);margin-top:calc(-1 * var(--spacing-2));border-top:1px solid var(--border)}
