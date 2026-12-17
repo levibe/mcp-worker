@@ -8,9 +8,10 @@
 		/* The runtime globals — Request, Response, Headers, ExecutionContext — come from
 		   workers-types, a devDependency only. The emitted d.ts refers to them as bare
 		   globals, which resolve against the consumer's own generated types, so nothing
-		   ambient is forced on consumers. The /latest entrypoint rather than the bare one,
-		   which is the oldest compatibility date and predates Headers.getSetCookie. */
-		"types": ["@cloudflare/workers-types/latest"],
+		   ambient is forced on consumers. Since workers-types 5 the bare entrypoint is the
+		   latest runtime and the /latest subpath is gone; under 4 the bare one was the oldest
+		   compatibility date, which predates Headers.getSetCookie. */
+		"types": ["@cloudflare/workers-types"],
 		"strict": true,
 		"noEmit": true,
 		"isolatedModules": true,
