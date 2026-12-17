@@ -88,7 +88,8 @@ describe('consent page permissions', () => {
 		expect(with_).toContain('<p>It can&#039;t delete anything.</p>')
 	})
 
-	it('fades the list out at the bottom only once it is long enough to scroll', async () => {
+	// The page's script corrects this to whether the list overflows on the screen it is on.
+	it('marks a list long enough to scroll on most screens to fade at the bottom', async () => {
 		const row = { label: 'Area', access: 'See' }
 		const short = await render({ server: { permissions: Array(8).fill(row) } })
 		const long = await render({ server: { permissions: Array(9).fill(row) } })
@@ -202,13 +203,34 @@ describe('consent page theme and chrome', () => {
 		expect(html).toContain('--page:light-dark(#F7F7F8,#082833);')
 	})
 
-	it('keeps a configured colour inside its declaration', async () => {
+	it('keeps a configured value from closing the style element', async () => {
 		const html = await render({
 			server: { theme: { light: { accent: 'red;}</style><script>alert(1)</script>' } } },
 		})
 
-		expect(html).not.toContain('</style><script>alert(1)')
-		expect(html).toContain('--accent:light-dark(red/stylescriptalert(1)/script,')
+		expect(html).not.toContain('<script>alert(1)')
+		expect(html).toContain(
+			'--accent:light-dark(red;}\\3c /style>\\3c script>alert(1)\\3c /script>,',
+		)
+	})
+
+	// A data URL carries `;` and, unencoded, `<`, and dropping either would blank the image.
+	it('keeps a data URL backdrop readable', async () => {
+		const html = await render({
+			server: {
+				theme: {
+					backdrop: {
+						light: 'url("data:image/svg+xml;base64,PHN2Zz4=")',
+						dark: `url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg'/>")`,
+					},
+				},
+			},
+		})
+
+		expect(html).toContain('background:url("data:image/svg+xml;base64,PHN2Zz4="),var(--page)')
+		expect(html).toContain(
+			`background:url("data:image/svg+xml;utf8,\\3c svg xmlns='http://www.w3.org/2000/svg'/>"),var(--page)`,
+		)
 	})
 
 	it('puts a backdrop behind the page, with its own dark variant', async () => {

@@ -174,13 +174,30 @@ const SCALE = [
 	.join('')
 
 /**
- * Opens an info tip on hover as well as on click. A tip waits 200ms for the pointer to settle,
+ * The page's one script. It fades the permission list's bottom edge only when the list scrolls,
+ * and opens an info tip on hover as well as on click. A tip waits 200ms for the pointer to settle,
  * and once one has shown the next opens at once until 500ms after the last one closed, so running
  * down the rows reads each. A tip opened by hover closes when the pointer leaves; a click keeps it
  * open, as it would without this script. Touch and keyboard keep the native click toggle.
  */
-const TIP_HOVER = `<script>
+const PAGE_SCRIPT = `<script>
 (() => {
+	// The list fades at its bottom edge only while it scrolls. The server marks a list long
+	// enough to scroll anywhere; this corrects that to whether it does on this screen.
+	const perms = document.querySelector('.perms')
+	if (perms) {
+		// Measured without the class, whose padding would otherwise count toward the overflow,
+		// and with the scroll position kept, which the browser clamps while the padding is gone.
+		const fade = () => {
+			const top = perms.scrollTop
+			perms.classList.remove('long')
+			perms.classList.toggle('long', perms.scrollHeight > perms.clientHeight)
+			perms.scrollTop = top
+		}
+		fade()
+		addEventListener('resize', fade)
+	}
+
 	const DELAY = 200
 	const WARM = 500
 	let warmUntil = 0
@@ -235,8 +252,13 @@ const TOKEN_NAMES: Record<keyof ConsentColors, string> = {
 	tip: '--tip',
 }
 
-/** Keeps a configured CSS value inside the declaration it was written for. */
-const cssValue = (value: string) => value.replace(/[<>;{}]/g, '')
+/**
+ * Keeps a configured CSS value from closing the page's `<style>` element, which `</style` would.
+ * `\3c ` is CSS's own escape for `<`, so a value that needs one, such as an unencoded SVG data
+ * URL, still reads as written. Nothing else is touched: the values are the consumer's constants,
+ * and a `;` or brace belongs in a data URL or a `url()` as much as anywhere.
+ */
+const cssValue = (value: string) => value.replace(/</g, '\\3c ')
 
 const ICON_INFO = '<circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/>'
 const ICON_LOCK =
@@ -373,7 +395,7 @@ h1{margin:0;font-size:30px;line-height:1.2;font-weight:700;letter-spacing:-.02em
 .caution svg{flex:none;margin-top:var(--spacing-1);color:light-dark(#A86300,#F0B451)}
 .card{width:100%;background:var(--surface);border-radius:var(--radius-card);box-shadow:0 0 0 1px var(--border),0 20px 25px -5px rgb(0 0 0/.06),0 8px 10px -6px rgb(0 0 0/.06);padding:calc(var(--spacing-6) + var(--spacing-2));display:flex;flex-direction:column;gap:var(--spacing-6);margin-block:var(--spacing-4)}
 .perms{max-height:min(520px,55dvh);overflow-y:auto;margin:calc(-1 * var(--spacing-2)) calc(-1 * var(--spacing-4));padding:var(--spacing-2) var(--spacing-4);display:flex;flex-direction:column;gap:var(--spacing-5a)}
-.perms.long{mask-image:linear-gradient(#000 calc(100% - var(--spacing-7a)),transparent)}
+.perms.long{padding-bottom:var(--spacing-7a);mask-image:linear-gradient(#000 calc(100% - var(--spacing-7a)),transparent)}
 .perms h2{margin:0;font-size:13px;font-weight:600;letter-spacing:.04em;text-transform:uppercase;color:var(--faint)}
 .perms ul{margin:calc(-1 * var(--spacing-4)) 0 0;padding:0;list-style:none;display:flex;flex-direction:column;gap:var(--spacing-1)}
 .row{display:flex;align-items:center;gap:var(--spacing-4a);min-height:44px}
@@ -424,7 +446,7 @@ ${config.nextStep ? `<p class="next">${sanitizeHtml(config.nextStep)}</p>` : ''}
 ${destination ? `<p class="return">${svg(ICON_SHIELD, 16)}<span>When you're done, you'll go back to <strong>${sanitizeHtml(destination)}</strong></span></p>` : ''}
 </main>
 ${links ? `<footer><span class="brand">${config.brandMark ?? ''}${server}</span>${links}</footer>` : ''}
-${TIP_HOVER}
+${PAGE_SCRIPT}
 ${config.decoration ?? ''}
 </body>
 </html>`
