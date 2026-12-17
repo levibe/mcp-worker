@@ -1158,6 +1158,15 @@ describe('/authorize', () => {
 				})
 			})
 
+			// The form's state is unsigned, so the scope can arrive as the query's own string rather
+			// than the parsed array; either way the provider sees what GET /authorize saw.
+			it('replays a scope that arrives as a string unchanged', async () => {
+				await decline({ ...authRequest, scope: 'profile email' as unknown as string[] })
+
+				const checked = new URL(parseAuthRequest.mock.calls[0]![0].url)
+				expect(checked.searchParams.get('scope')).toBe('profile email')
+			})
+
 			// RFC 9207: a client that checks the issuer on error responses refuses one without it.
 			it('names the issuer the provider recorded', async () => {
 				const response = await decline({ ...authRequest, issuer: 'https://mcp.example.com' })
