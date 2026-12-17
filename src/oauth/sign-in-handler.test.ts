@@ -21,7 +21,7 @@ import { clientIdAlreadyApproved } from './workers-oauth-utils'
 // already-approved client and reaches the adapter.
 vi.mock('./workers-oauth-utils', () => ({
 	clientIdAlreadyApproved: vi.fn(),
-	parseRedirectApproval: vi.fn(),
+	parseApprovalDecision: vi.fn(),
 	renderApprovalDialog: vi.fn(),
 }))
 

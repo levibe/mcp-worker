@@ -14,7 +14,7 @@ import { NO_FRAMING_HEADERS } from './framing'
 import { isRecord } from './narrow'
 import {
 	clientIdAlreadyApproved,
-	parseRedirectApproval,
+	parseApprovalDecision,
 	renderApprovalDialog,
 } from './workers-oauth-utils'
 
@@ -250,6 +250,68 @@ const text = (message: string, status: number) =>
 	new Response(message, { status, headers: { 'Content-Type': 'text/plain; charset=UTF-8' } })
 
 /**
+ * Answers the dialog's Cancel the way RFC 6749 §4.1.2.1 answers a refusal: back to the client's
+ * redirect URI with `error=access_denied` and the client's own `state`, so the client learns the
+ * user declined and can close the window rather than wait on one that never finishes.
+ *
+ * The redirect URI is the submitter's claim. The form's state is unsigned, and the approve path
+ * leaves the URI to `completeAuthorization`, which checks it against the client's registration
+ * and which this path never reaches. So it goes back through `parseAuthRequest`, the check
+ * GET /authorize ran before the dialog rendered, rather than through a comparison of our own:
+ * one of ours would miss the provider's loopback rule (any port on a loopback redirect, which
+ * native clients rely on) and drift from it on every upgrade. Without the check, Cancel would
+ * redirect wherever the form said.
+ */
+const declineAuthorization = async <TEnv>(
+	c: HonoContext<TEnv>,
+	request: Record<string, unknown>,
+): Promise<Response> => {
+	const { clientId, redirectUri, responseType, state } = request
+	if (
+		typeof clientId !== 'string' ||
+		!clientId ||
+		typeof redirectUri !== 'string' ||
+		!redirectUri
+	) {
+		return text('Invalid request', 400)
+	}
+
+	// The client and URI are what the check is about. The PKCE method is there because without one
+	// the provider reads the request as plain PKCE, which a deployment may refuse for reasons that
+	// have nothing to do with where a refusal is sent.
+	const check = new URL('/authorize', c.req.url)
+	check.searchParams.set('client_id', clientId)
+	check.searchParams.set('redirect_uri', redirectUri)
+	check.searchParams.set('code_challenge_method', 'S256')
+	try {
+		await c.env.OAUTH_PROVIDER.parseAuthRequest(new Request(check))
+	} catch (error) {
+		console.warn('parseAuthRequest rejected a declined request:', reasonFor(error))
+		return text('Invalid request', 400)
+	}
+
+	// The provider checks the scheme and compares strings, neither of which promises the URI
+	// parses, and a registration can hold one that doesn't.
+	let location: URL
+	try {
+		location = new URL(redirectUri)
+	} catch {
+		console.warn('A declined request carried a redirect URI that does not parse')
+		return text('Invalid request', 400)
+	}
+
+	const answer = new URLSearchParams({ error: 'access_denied' })
+	if (typeof state === 'string' && state) answer.set('state', state)
+	// The implicit flow answers in the fragment, the code flow in the query.
+	if (responseType === 'token') {
+		location.hash = answer.toString()
+	} else {
+		for (const [name, value] of answer) location.searchParams.set(name, value)
+	}
+	return new Response(null, { headers: { location: location.toString() }, status: 302 })
+}
+
+/**
  * Builds the response for a page descriptor, carrying the sealed flow cookie for what is left of
  * the record's window, and any cookies already on `headers`.
  *
@@ -478,35 +540,39 @@ export const createSignInHandler = <TEnv extends SignInSecrets, P extends A, A>(
 
 		// This is the route a caller reaches most cheaply: no upstream sign-in, no valid cookie,
 		// nothing. A form body whose `state` is absent, is not a string, is not base64 JSON, or
-		// decodes without a `clientId` makes `parseRedirectApproval` throw, and an unhandled throw is
+		// decodes without a `clientId` makes `parseApprovalDecision` throw, and an unhandled throw is
 		// answered by Hono as a bare 500.
 		//
 		// Not only forged input lands here, and the 400 is a deliberate simplification rather than a
-		// claim. `parseRedirectApproval` calls `importKey`, which throws when COOKIE_ENCRYPTION_KEY
+		// claim. `parseApprovalDecision` calls `importKey`, which throws when COOKIE_ENCRYPTION_KEY
 		// is missing — a misconfigured deployment, reported to the caller as their mistake. The log
 		// line carries the real reason, so nothing is lost, but do not read this catch as proof that
 		// a 400 from this route means the request was bad.
 		//
 		// Worth knowing when reading coverage on this file: it reports every statement here as
-		// covered, because the tests replace `parseRedirectApproval` with a stub that resolves. A
+		// covered, because the tests replace `parseApprovalDecision` with a stub that resolves. A
 		// green number is not evidence this route is guarded — the test that proves it is the one
 		// making that stub reject.
-		let approval: Awaited<ReturnType<typeof parseRedirectApproval>>
+		let approval: Awaited<ReturnType<typeof parseApprovalDecision>>
 		try {
-			approval = await parseRedirectApproval(c.req.raw, c.env.COOKIE_ENCRYPTION_KEY)
+			approval = await parseApprovalDecision(c.req.raw, c.env.COOKIE_ENCRYPTION_KEY)
 		} catch (error) {
-			console.warn('parseRedirectApproval rejected the request:', reasonFor(error))
+			console.warn('parseApprovalDecision rejected the request:', reasonFor(error))
 			return text('Invalid request', 400)
 		}
 
-		const { state, headers } = approval
+		const { state } = approval
 		if (!isRecord(state.oauthReqInfo)) {
 			return text('Invalid request', 400)
 		}
 
+		if (approval.decision === 'deny') {
+			return declineAuthorization(c, state.oauthReqInfo)
+		}
+
 		// The approval cookie rides on this redirect alongside the flow cookie, which is the whole
 		// point of having approved: without it the next authorization asks again.
-		return startFlow(c, { ...state.oauthReqInfo }, headers)
+		return startFlow(c, { ...state.oauthReqInfo }, approval.headers)
 	})
 
 	for (const step of adapter.steps) {

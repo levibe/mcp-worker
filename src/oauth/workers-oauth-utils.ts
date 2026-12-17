@@ -554,8 +554,8 @@ export function renderApprovalDialog(request: Request, options: ApprovalDialogOp
               <input type="hidden" name="state" value="${encodedState}">
               
               <div class="actions">
-                <button type="button" class="button button-secondary" onclick="window.history.back()">Cancel</button>
-                <button type="submit" class="button button-primary">Approve</button>
+                <button type="submit" name="decision" value="deny" class="button button-secondary">Cancel</button>
+                <button type="submit" name="decision" value="approve" class="button button-primary">Approve</button>
               </div>
             </form>
           </div>
@@ -586,18 +586,56 @@ export interface ParsedApprovalResult {
 }
 
 /**
- * Parses the form submission from the approval dialog, extracts the state,
- * and generates Set-Cookie headers to mark the client as approved.
+ * What the approval dialog's form decided. A deny carries the state and nothing else: no
+ * approval cookie is minted for a client the user turned down.
+ */
+export type ApprovalDecision =
+	| ({ decision: 'approve' } & ParsedApprovalResult)
+	| { decision: 'deny'; state: ParsedApprovalResult['state'] }
+
+/**
+ * Parses the form submission from the approval dialog, extracts the state, and generates
+ * Set-Cookie headers to mark the client as approved.
+ *
+ * Refuses a submission from the dialog's Cancel button. The dialog submits Cancel as
+ * `decision=deny`, and a caller that predates the button reads every submission as an approval,
+ * so returning one here would turn Cancel into Approve. `parseApprovalDecision` is the parse that
+ * answers both.
  *
  * @param request - The incoming POST Request object containing the form data.
  * @param cookieSecret - The secret key used to sign the approval cookie.
  * @returns A promise resolving to an object containing the parsed state and necessary headers.
- * @throws If the request method is not POST, form data is invalid, or state is missing.
+ * @throws If the request method is not POST, form data is invalid, state is missing, or the
+ * submission declines.
  */
 export async function parseRedirectApproval(
 	request: Request,
 	cookieSecret: string,
 ): Promise<ParsedApprovalResult> {
+	const result = await parseApprovalDecision(request, cookieSecret)
+	if (result.decision === 'deny') {
+		throw new Error('The approval form was submitted as a refusal.')
+	}
+	return { headers: result.headers, state: result.state }
+}
+
+/**
+ * Parses the approval dialog's form the way `parseRedirectApproval` does, and says which button
+ * submitted it. An approval comes back with the Set-Cookie header that marks the client approved;
+ * a deny comes back with the state alone.
+ *
+ * A form with no `decision` field reads as an approval, because that is what a dialog rendered
+ * before Cancel became a submit button sends from a tab left open across the deploy.
+ *
+ * @param request - The incoming POST Request object containing the form data.
+ * @param cookieSecret - The secret key used to sign the approval cookie.
+ * @throws If the request method is not POST, it came from another origin, the form data is
+ * invalid, state is missing, or `decision` holds anything but `approve` or `deny`.
+ */
+export async function parseApprovalDecision(
+	request: Request,
+	cookieSecret: string,
+): Promise<ApprovalDecision> {
 	if (request.method !== 'POST') {
 		throw new Error('Invalid request method. Expected POST.')
 	}
@@ -615,6 +653,7 @@ export async function parseRedirectApproval(
 
 	let state: Record<string, unknown> & { oauthReqInfo?: unknown }
 	let clientId: string
+	let decision: ApprovalDecision['decision']
 
 	try {
 		const formData = await request.formData()
@@ -639,8 +678,14 @@ export async function parseRedirectApproval(
 			throw new Error('Could not extract clientId from state object.')
 		}
 
+		const submitted = formData.get('decision') ?? 'approve'
+		if (submitted !== 'approve' && submitted !== 'deny') {
+			throw new Error("Invalid 'decision' in form data.")
+		}
+
 		state = decoded
 		clientId = decoded.oauthReqInfo.clientId
+		decision = submitted
 	} catch (e) {
 		console.error('Error processing form submission:', e)
 		// Rethrow or handle as appropriate, maybe return a specific error response
@@ -650,6 +695,10 @@ export async function parseRedirectApproval(
 				cause: e,
 			},
 		)
+	}
+
+	if (decision === 'deny') {
+		return { decision, state }
 	}
 
 	// Get existing approved clients
@@ -671,7 +720,7 @@ export async function parseRedirectApproval(
 		'Set-Cookie': `${COOKIE_NAME}=${newCookieValue}; HttpOnly; Secure; Path=/; SameSite=Lax; Max-Age=${ONE_YEAR_IN_SECONDS}`,
 	}
 
-	return { headers, state }
+	return { decision, headers, state }
 }
 
 /**

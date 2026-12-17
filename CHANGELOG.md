@@ -6,6 +6,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## [Unreleased]
 
+### Added
+
+- `parseApprovalDecision`, which reads the approval dialog's form and says whether it was approved or declined.
+
+### Changed
+
+- **Breaking:** Cancel on `renderApprovalDialog` now submits the form with `decision=deny`. If you handle that form yourself, switch to `parseApprovalDecision`; `parseRedirectApproval` throws on a decline, and a handler that reads only `state` would approve it. `createSignInHandler` already handles it.
+
+### Fixed
+
+- Cancel on the approval dialog sends the browser back to the client with `access_denied`; it previously did nothing in a popup, and the client never learned the user declined.
+
 ## [0.6.0] - 2026-12-16
 
 ### Added
