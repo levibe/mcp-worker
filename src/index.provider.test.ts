@@ -80,3 +80,21 @@ describe('the protected-resource metadata', () => {
 it('refuses a lifetime the provider cannot store when the worker is built', () => {
 	expect(() => worker(undefined, 30)).toThrow()
 })
+
+describe('plain http', () => {
+	it('sends a real hostname to https, keeping the path and query', async () => {
+		const response = await get(worker(), 'http://one.example.com/mcp?x=1')
+
+		expect(response.status).toBe(308)
+		expect(response.headers.get('Location')).toBe('https://one.example.com/mcp?x=1')
+	})
+
+	it.each(['http://localhost:8787', 'http://127.0.0.1:8787', 'http://[::1]:8787'])(
+		'serves a loopback host as it is: %s',
+		async (origin) => {
+			const response = await get(worker(), `${origin}/.well-known/oauth-protected-resource/mcp`)
+
+			expect(await response.json()).toMatchObject({ resource: `${origin}/mcp` })
+		},
+	)
+})

@@ -174,6 +174,10 @@ export interface McpWorker<TEnv> {
 	purgeExpiredData(env: TEnv, options?: PurgeOptions): Promise<PurgeResult>
 }
 
+/** The hosts the provider allows an `http` resource on: `localhost`, `127.0.0.0/8` and `::1`. */
+const isLoopback = (hostname: string): boolean =>
+	hostname === 'localhost' || hostname === '[::1]' || /^127(?:\.\d{1,3}){3}$/.test(hostname)
+
 /**
  * Builds the whole Worker: the OAuth provider around a streamable-HTTP MCP endpoint, with
  * per-group tool ceilings resolved from config on every request. Returns the worker to
@@ -340,7 +344,15 @@ export const createMcpWorker = <TEnv extends SignInSecrets, C, P extends A, A = 
 
 	return {
 		fetch: (request, env, ctx) => {
-			const { origin } = new URL(request.url)
+			const url = new URL(request.url)
+			// The provider accepts an `http` resource only on a loopback host, so `wrangler dev`
+			// works and a plain-http request to a real hostname would fail construction on every
+			// request. Send it to https, where its resource is the one its grants carry.
+			if (url.protocol === 'http:' && !isLoopback(url.hostname)) {
+				url.protocol = 'https:'
+				return Promise.resolve(Response.redirect(url.toString(), 308))
+			}
+			const { origin } = url
 			let provider = providers.get(origin)
 			if (provider === undefined) {
 				provider = providerFor(`${origin}${route}`)
