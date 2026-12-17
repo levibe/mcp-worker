@@ -284,7 +284,7 @@ export default createMcpWorker({
 
 Everything whose types or instances cross the package boundary is a peer, never a dependency: zod, `@modelcontextprotocol/server`, and optionally `agents`, `hono`, and `@cloudflare/workers-oauth-provider`. zod is the load-bearing one. `ZodRawShape` crosses in `ToolDefinition.schema`, and two zod instances break `instanceof` and inference in ways that surface far from the cause. After installing, `pnpm why zod` should find exactly one version.
 
-`@modelcontextprotocol/server` must be 2.3.0 or later, the first release with `maxToolInputElements` (see "Server and handler options"). `agents` pins its own server peer to one exact version, 2.0.0 throughout 0.20.x, so pnpm reports an unmet peer for any other. Allow the version you install in `pnpm-workspace.yaml`:
+`@modelcontextprotocol/server` must be 2.3.0 or later, the first release with `maxToolInputElements` (see "Server and handler options"). `agents` pins its own server peer to one exact version, 2.4.0 from 0.32 through 0.37, so pnpm reports an unmet peer for any other. Allow the version you install in `pnpm-workspace.yaml`:
 
 ```yaml
 peerDependencyRules:

@@ -189,8 +189,7 @@ const isLoopback = (hostname: string): boolean =>
  * - The `McpServer` and the client are rebuilt for every request, inside the handler where
  *   nobody can hoist them. A shared instance answers sequential requests perfectly correctly;
  *   it comes apart only under concurrency, where the SDK refuses the overlapping request with a
- *   500 that only `onerror` hears about, and on the 2025-era lane of `agents` 0.20 the refusal
- *   also closes the instance, failing the request it was already serving.
+ *   500 that only `onerror` hears about.
  *
  * - The withheld-tools announcement runs once per isolate, from inside `fetch`, because the
  *   ceilings come from `env` and module scope never sees `env` on Workers. The factory is
