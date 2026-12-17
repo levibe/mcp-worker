@@ -883,6 +883,37 @@ describe('/authorize', () => {
 			expect(renderApprovalDialog).not.toHaveBeenCalled()
 		})
 
+		// A failure found after the client and its redirect URI were validated goes back to the
+		// client, through the redirect the provider built; anything else stays a local page.
+		it('follows the redirect the provider built for a validated client', async () => {
+			vi.spyOn(console, 'warn').mockImplementation(() => {})
+			const error = Object.assign(new Error('unsupported_response_type'), {
+				name: 'AuthorizationError',
+				redirectTo: 'https://client.example/cb?error=unsupported_response_type&state=s',
+			})
+			parseAuthRequest.mockRejectedValue(error)
+
+			const response = await authorize()
+
+			expect(response.status).toBe(302)
+			expect(response.headers.get('location')).toBe(
+				'https://client.example/cb?error=unsupported_response_type&state=s',
+			)
+			expect(response.headers.get('X-Frame-Options')).toBe('DENY')
+		})
+
+		it('renders locally when the provider built no redirect', async () => {
+			vi.spyOn(console, 'warn').mockImplementation(() => {})
+			parseAuthRequest.mockRejectedValue(
+				Object.assign(new Error('Invalid redirect URI'), { name: 'AuthorizationError' }),
+			)
+
+			const response = await authorize()
+
+			expect(response.status).toBe(400)
+			await expect(response.text()).resolves.toBe('Invalid authorization request')
+		})
+
 		// Same split as the decode failure on /callback, and the comment on the catch says why: the
 		// caller is still unauthenticated here, so the provider's own text goes to the log and the
 		// response stays one fixed string. Those messages are static strings today — relaying a

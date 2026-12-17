@@ -250,6 +250,21 @@ const text = (message: string, status: number) =>
 	new Response(message, { status, headers: { 'Content-Type': 'text/plain; charset=UTF-8' } })
 
 /**
+ * The provider's ready-made error redirect back to the client, when the error carries one.
+ *
+ * Read by shape rather than `instanceof`: importing the class would load the provider's module,
+ * which imports `cloudflare:workers`. The provider sets `redirectTo` only once the client and its
+ * redirect URI are validated, so a value here is never an open redirect.
+ */
+const validatedErrorRedirect = (error: unknown): string | undefined =>
+	error instanceof Error &&
+	error.name === 'AuthorizationError' &&
+	'redirectTo' in error &&
+	typeof error.redirectTo === 'string'
+		? error.redirectTo
+		: undefined
+
+/**
  * Builds the response for a page descriptor, carrying the sealed flow cookie for what is left of
  * the record's window, and any cookies already on `headers`.
  *
@@ -451,11 +466,20 @@ export const createSignInHandler = <TEnv extends SignInSecrets, P extends A, A>(
 		// The caller is still unauthenticated here, so it gets a fixed message and the provider's
 		// own text goes to the log instead. Those messages are static strings today, but relaying
 		// a dependency's error verbatim only stays safe until a release adds detail to one.
+		//
+		// The exception is a failure the provider found after it had validated the client and its
+		// redirect URI (an unsupported response type, say): OAuth sends that back to the client,
+		// with its state, and the provider has built the redirect, so it is followed rather than
+		// replaced by a page the client never sees.
 		let oauthReqInfo: AuthRequest
 		try {
 			oauthReqInfo = await c.env.OAUTH_PROVIDER.parseAuthRequest(c.req.raw)
 		} catch (error) {
 			console.warn('parseAuthRequest rejected the request:', reasonFor(error))
+			const redirectTo = validatedErrorRedirect(error)
+			if (redirectTo !== undefined) {
+				return new Response(null, { status: 302, headers: { location: redirectTo } })
+			}
 			return text('Invalid authorization request', 400)
 		}
 
