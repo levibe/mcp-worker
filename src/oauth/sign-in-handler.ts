@@ -499,9 +499,11 @@ export const createSignInHandler = <TEnv extends SignInSecrets, P extends A, A>(
 	 * The request goes back through `parseAuthRequest` before the page says where the user goes
 	 * back to, because on the POST path it came from the unsigned consent form and the page states
 	 * that as fact. When it validates, the page also rewrites its history entry to the GET
-	 * /authorize URL that renders it, so a reload shows consent rather than repeating a step whose
-	 * flow is gone, and a callback's query leaves the history. When it doesn't, neither happens,
-	 * since reloading that URL would answer the provider's error.
+	 * /authorize URL that renders it, so a reload starts over the way that URL always does rather
+	 * than repeating a step whose flow is gone, and a callback's query leaves the history. Starting
+	 * over is consent, except for a client already approved on a page without choices, which goes
+	 * straight to sign-in exactly as pressing Continue would. When the request doesn't validate,
+	 * neither happens, since reloading that URL would answer the provider's error.
 	 */
 	const retryPage = async (
 		c: HonoContext<TEnv>,
