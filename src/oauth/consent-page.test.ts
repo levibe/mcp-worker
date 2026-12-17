@@ -1,0 +1,278 @@
+import type { ClientInfo } from '@cloudflare/workers-oauth-provider'
+import { describe, expect, it } from 'vitest'
+import type { ConsentServer } from './consent-page'
+import { renderApprovalDialog } from './workers-oauth-utils'
+
+const render = (
+	options: {
+		clientName?: string
+		redirectUri?: string
+		server?: Partial<ConsentServer>
+	} = {},
+) =>
+	renderApprovalDialog(new Request('https://mcp.example.com/authorize'), {
+		client:
+			options.clientName === undefined
+				? null
+				: ({ clientId: 'client-a', clientName: options.clientName } as ClientInfo),
+		server: { name: 'Widget', ...options.server },
+		redirectUri: options.redirectUri,
+		state: { oauthReqInfo: { clientId: 'client-a' } },
+	}).text()
+
+const PERMISSIONS: ConsentServer['permissions'] = [
+	{ label: 'Tasks', access: 'See and add', detail: 'Only lists you can see.' },
+	{ label: 'Notes', access: 'See' },
+]
+
+describe('consent page heading', () => {
+	it('names the client by the name it gave', async () => {
+		const html = await render({ clientName: 'Claude' })
+
+		expect(html).toContain('<h1>Connect Claude to Widget</h1>')
+		expect(html).toContain('<title>Connect Claude to Widget</title>')
+		expect(html).not.toContain('class="caution"')
+	})
+
+	it('escapes a client name, which the client chose', async () => {
+		const html = await render({ clientName: '<img src=x onerror=alert(1)>' })
+
+		expect(html).not.toContain('<img src=x')
+		expect(html).toContain('Connect &lt;img src=x onerror=alert(1)&gt; to Widget')
+	})
+
+	// A client that names itself nothing is the shape a phishing link takes, so the page says so
+	// and asks the user whether they started this.
+	it.each([
+		['no client record', undefined],
+		['an empty name', ''],
+		['a name of only spaces', '   '],
+	])('warns about an unnamed app for %s', async (_label, clientName) => {
+		const html = await render({ clientName })
+
+		expect(html).toContain('<h1>Connect an app to Widget</h1>')
+		expect(html).toContain('<title>Connect an app to Widget</title>')
+		expect(html).toContain('class="caution" role="note"')
+		expect(html).toContain('If someone sent you this link, close this window.')
+	})
+})
+
+describe('consent page permissions', () => {
+	it('lists each area with its access, escaped', async () => {
+		const html = await render({
+			clientName: 'Claude',
+			server: { permissions: [{ label: 'Tasks & lists', access: 'See <all>' }] },
+		})
+
+		expect(html).toContain('<h2>Claude can use your</h2>')
+		expect(html).toContain('<span class="area">Tasks &amp; lists</span>')
+		expect(html).toContain('<span class="access">See &lt;all&gt;</span>')
+	})
+
+	it('gives a row with detail an info button tied to its tip, and a row without none', async () => {
+		const html = await render({ server: { permissions: PERMISSIONS } })
+
+		expect(html).toContain('popovertarget="tip-0" aria-label="More about Tasks"')
+		expect(html).toContain('id="tip-0" popover')
+		expect(html).toContain('>Only lists you can see.</div>')
+		expect(html).not.toContain('tip-1')
+	})
+
+	it('shows the limits line only when it is configured', async () => {
+		const without = await render({ server: { permissions: PERMISSIONS } })
+		const with_ = await render({
+			server: { permissions: PERMISSIONS, limits: "It can't delete anything." },
+		})
+
+		expect(without).not.toContain('class="limits"')
+		expect(with_).toContain('<p>It can&#039;t delete anything.</p>')
+	})
+
+	// The page's script corrects this to whether the list overflows on the screen it is on.
+	it('marks a list long enough to scroll on most screens to fade at the bottom', async () => {
+		const row = { label: 'Area', access: 'See' }
+		const short = await render({ server: { permissions: Array(8).fill(row) } })
+		const long = await render({ server: { permissions: Array(9).fill(row) } })
+
+		expect(short).toContain('class="perms"')
+		expect(long).toContain('class="perms long"')
+	})
+
+	it('falls back to the description when there are no permissions to list', async () => {
+		const html = await render({ server: { description: 'Reads your widgets.' } })
+
+		expect(html).toContain('<p class="description">Reads your widgets.</p>')
+		expect(html).not.toContain('class="perms')
+	})
+})
+
+describe('consent page return line', () => {
+	it.each([
+		['the host of an https redirect', 'https://claude.ai/api/mcp/auth_callback', 'claude.ai'],
+		[
+			'a loopback redirect as this computer',
+			'http://127.0.0.1:33418/callback',
+			'an app on this computer',
+		],
+		[
+			'localhost as this computer',
+			'http://localhost:6274/oauth/callback',
+			'an app on this computer',
+		],
+		// A name that only starts like a loopback address is somebody's host.
+		[
+			'a host that starts with 127. by its name',
+			'https://127.example.com/callback',
+			'127.example.com',
+		],
+		[
+			'a custom scheme as this device',
+			'cursor://anysphere.cursor-mcp/oauth/callback',
+			'the app on this device',
+		],
+	])('names %s', async (_label, redirectUri, said) => {
+		const html = await render({ clientName: 'Claude', redirectUri })
+
+		expect(html).toContain(`you'll go back to <strong>${said}</strong>`)
+	})
+
+	it('says nothing when it was given no redirect URI', async () => {
+		const html = await render({ clientName: 'Claude' })
+
+		expect(html).not.toContain('class="return"')
+	})
+})
+
+describe('consent page client icon', () => {
+	const knownClients = [{ hosts: ['claude.ai'], icon: '/icons/claude.png' }]
+
+	it("shows a known client's icon when the validated redirect is on its host", async () => {
+		const html = await render({
+			clientName: 'Claude',
+			redirectUri: 'https://claude.ai/api/mcp/auth_callback',
+			server: { knownClients },
+		})
+
+		expect(html).toContain('<img class="client-tile client-icon" src="/icons/claude.png" alt="">')
+	})
+
+	// The name is the client's claim and the host is what the provider checked, so a client that
+	// calls itself Claude from somewhere else gets its initial, not Claude's icon.
+	it.each([
+		['another host', 'https://claude.ai.example.com/callback'],
+		['plain http on the right host', 'http://claude.ai/callback'],
+		['a URI that does not parse', 'not a url'],
+	])('shows the initial instead for %s', async (_label, redirectUri) => {
+		const html = await render({ clientName: 'Claude', redirectUri, server: { knownClients } })
+
+		expect(html).not.toContain('/icons/claude.png')
+		expect(html).toContain('<span class="client-tile initial">C</span>')
+	})
+
+	it('shows the app glyph for a client with no name', async () => {
+		const html = await render()
+
+		expect(html).toMatch(/<span class="client-tile"><svg/)
+	})
+
+	it.each([
+		['a logo that is not a URL', { name: 'widget', logo: 'not a url' }, 'W'],
+		['a blank name', { name: ' ' }, '?'],
+	])("shows the server's initial for %s", async (_label, server, said) => {
+		const html = await render({ server })
+
+		expect(html).not.toContain('class="server-logo"')
+		expect(html).toContain(`<span class="client-tile initial">${said}</span>`)
+	})
+
+	it("shows the server's initial when it has no logo", async () => {
+		const html = await render({ server: { name: 'widget' } })
+
+		expect(html).toContain('<span class="client-tile initial">W</span>')
+	})
+})
+
+describe('consent page theme and chrome', () => {
+	it('renders neutral colours for both schemes when unconfigured', async () => {
+		const html = await render()
+
+		expect(html).toContain('color-scheme:light dark')
+		expect(html).toContain('--accent:light-dark(#18181B,#F4F4F5);')
+	})
+
+	it("lays a consumer's colours over the neutral ones, per scheme", async () => {
+		const html = await render({
+			server: { theme: { light: { accent: '#1A6272' }, dark: { page: '#082833' } } },
+		})
+
+		expect(html).toContain('--accent:light-dark(#1A6272,#F4F4F5);')
+		expect(html).toContain('--page:light-dark(#F7F7F8,#082833);')
+	})
+
+	it('keeps a configured value from closing the style element', async () => {
+		const html = await render({
+			server: { theme: { light: { accent: 'red;}</style><script>alert(1)</script>' } } },
+		})
+
+		expect(html).not.toContain('<script>alert(1)')
+		expect(html).toContain(
+			'--accent:light-dark(red;}\\3c /style>\\3c script>alert(1)\\3c /script>,',
+		)
+	})
+
+	// A data URL carries `;` and, unencoded, `<`, and dropping either would blank the image.
+	it('keeps a data URL backdrop readable', async () => {
+		const html = await render({
+			server: {
+				theme: {
+					backdrop: {
+						light: 'url("data:image/svg+xml;base64,PHN2Zz4=")',
+						dark: `url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg'/>")`,
+					},
+				},
+			},
+		})
+
+		expect(html).toContain('background:url("data:image/svg+xml;base64,PHN2Zz4=");')
+		expect(html).toContain(
+			`background:url("data:image/svg+xml;utf8,\\3c svg xmlns='http://www.w3.org/2000/svg'/>")}`,
+		)
+	})
+
+	it('puts a backdrop behind the page, with its own dark variant', async () => {
+		const html = await render({
+			server: { theme: { backdrop: { light: 'linear-gradient(white, mint)', dark: 'black' } } },
+		})
+
+		expect(html).toContain('html{background:var(--page)}')
+		expect(html).toContain('background:linear-gradient(white, mint);')
+		// A colour is valid only as the last layer, so the page colour is on `html`, not after it.
+		expect(html).toContain('@media (prefers-color-scheme:dark){body{background:black}}')
+	})
+
+	it('shows the footer, brand mark and links only when links are configured', async () => {
+		const bare = await render()
+		const html = await render({
+			server: {
+				brandMark: '<svg id="mark"></svg>',
+				links: [{ label: 'Privacy', href: 'https://example.com/privacy?a=1&b=2' }],
+			},
+		})
+
+		expect(bare).not.toContain('<footer>')
+		expect(await render({ server: { links: [{ label: 'Help', href: '/help' }] } })).toContain(
+			'<span class="brand">Widget</span>',
+		)
+		expect(html).toContain('<span class="brand"><svg id="mark"></svg>Widget</span>')
+		expect(html).toContain('<a href="https://example.com/privacy?a=1&amp;b=2">Privacy</a>')
+	})
+
+	it('puts the decoration at the end of the body and the next step under the buttons', async () => {
+		const html = await render({
+			server: { decoration: '<canvas id="hills"></canvas>', nextStep: "Next, you'll sign in." },
+		})
+
+		expect(html).toMatch(/<canvas id="hills"><\/canvas>\n<\/body>/)
+		expect(html).toContain('<p class="next">Next, you&#039;ll sign in.</p>')
+	})
+})

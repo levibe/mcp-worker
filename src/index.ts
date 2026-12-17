@@ -5,6 +5,7 @@ import OAuthProvider, {
 } from '@cloudflare/workers-oauth-provider'
 import { McpServer, type McpServerOptions } from '@modelcontextprotocol/server'
 import { createMcpHandler, type CreateMcpHandlerOptions } from 'agents/mcp/server'
+import type { ConsentServer } from './oauth/consent-page'
 import {
 	createSignInHandler,
 	type GrantProps,
@@ -40,6 +41,14 @@ export type {
 } from './oauth/sign-in-handler'
 export { SignInExpired } from './oauth/sign-in-handler'
 
+// And the consent page's configuration, which every deployment's `approvalDialog` is.
+export type {
+	ConsentColors,
+	ConsentPermission,
+	ConsentServer,
+	ConsentTheme,
+} from './oauth/consent-page'
+
 export interface McpWorkerOptions<TEnv extends SignInSecrets, C, P extends A, A = P> {
 	/** Passed to `new McpServer(...)` — rebuilt per request, never hoisted, by construction. */
 	server: { name: string; version: string; description?: string }
@@ -62,10 +71,11 @@ export interface McpWorkerOptions<TEnv extends SignInSecrets, C, P extends A, A 
 	/** Where the raw ceilings config lives, e.g. `(env) => env.TOOL_CEILINGS`. */
 	ceilingsFrom: (env: TEnv) => unknown
 	/**
-	 * The approval dialog's product identity. Top-level rather than on the adapter because consent
-	 * is the shell's: every adapter shows the same dialog before its own sign-in begins.
+	 * The approval dialog's product identity, and optionally what it lists and how it looks; see
+	 * `ConsentServer`. Top-level rather than on the adapter because consent is the shell's: every
+	 * adapter shows the same dialog before its own sign-in begins.
 	 */
-	approvalDialog: { name: string; description?: string; logo?: string }
+	approvalDialog: ConsentServer
 	/**
 	 * Ninety days unless the deployment says otherwise. How long a refresh token lives is a
 	 * risk-posture decision — the token is the only revocation there is for a server whose

@@ -17,6 +17,7 @@ export type {
 	SignInStepInput,
 	SignInStepResult,
 } from './sign-in-handler'
+export type { ConsentColors, ConsentPermission, ConsentServer, ConsentTheme } from './consent-page'
 export { googleSignIn } from './google-sign-in'
 export type { GoogleHandlerSecrets, GoogleProps, GoogleSignInOptions } from './google-sign-in'
 export { fetchUpstreamAuthToken, getUpstreamAuthorizeUrl } from './upstream'

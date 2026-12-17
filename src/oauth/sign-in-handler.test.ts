@@ -15,7 +15,7 @@ import {
 	type SignInStepInput,
 	type SignInStepResult,
 } from './sign-in-handler'
-import { clientIdAlreadyApproved } from './workers-oauth-utils'
+import { clientIdAlreadyApproved, renderApprovalDialog } from './workers-oauth-utils'
 
 // The approval seam has its own tests next door. Mocked so every flow here starts from an
 // already-approved client and reaches the adapter.
@@ -113,6 +113,30 @@ beforeEach(() => {
 	completeAuthorization = vi.fn(async () => ({
 		redirectTo: 'https://client.example.com/cb?code=1',
 	}))
+})
+
+describe('the approval dialog', () => {
+	// The page states where the user goes back to and matches known-client icons on its host, so
+	// it must be the URI the provider validated, not one the client could state on its own.
+	it('is given the redirect URI the provider validated', async () => {
+		vi.mocked(clientIdAlreadyApproved).mockResolvedValue(false)
+		vi.mocked(renderApprovalDialog).mockReturnValue(new Response('dialog'))
+		const lookupClient = vi.fn(async () => ({ clientId: 'test-client' }))
+		const withLookup = env()
+		Object.assign(withLookup.OAUTH_PROVIDER, { lookupClient })
+
+		const response = await handler().request(`${origin}/authorize`, undefined, withLookup)
+
+		expect(await response.text()).toBe('dialog')
+		expect(renderApprovalDialog).toHaveBeenCalledWith(
+			expect.any(Request),
+			expect.objectContaining({
+				client: { clientId: 'test-client' },
+				server: { name: 'Stub MCP' },
+				redirectUri: authRequest.redirectUri,
+			}),
+		)
+	})
 })
 
 describe('beginning a flow', () => {

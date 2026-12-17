@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## [Unreleased]
 
+### Added
+
+- `approvalDialog` configures a branded consent page: permission rows with info tips, a limits line, a next-step line, colours for light and dark, a backdrop, footer links, a brand mark, a decoration slot and icons for known clients. See the README's "The consent page".
+- `renderApprovalDialog` takes an optional `redirectUri`, the one the provider validated, which the page names as where the user goes back to.
+
+### Changed
+
+- The approval dialog is a redesigned consent page that follows the system's light or dark mode. It no longer lists a client's own website, policy, terms, contacts or redirect URIs, and Approve is now Continue.
+
 ## [0.7.0] - 2026-12-16
 
 ### Added
