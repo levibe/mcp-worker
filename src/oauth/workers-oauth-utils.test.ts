@@ -401,4 +401,20 @@ describe('renderApprovalDialog buttons', () => {
 		expect(html).toMatch(/<button[^>]*formaction="\/authorize\/deny"[^>]*>Cancel</)
 		expect(html).not.toMatch(/<button[^>]*formaction[^>]*>Approve</)
 	})
+
+	// `//deny` would be the protocol-relative URL https://deny/, posting the state off-origin.
+	it.each([
+		['/', '/deny'],
+		['/authorize/', '/authorize/deny'],
+		['/authorize//', '/authorize/deny'],
+	])('posts Cancel from a dialog at %s to %s', async (path, deny) => {
+		const response = renderApprovalDialog(new Request(`https://mcp.example.com${path}`), {
+			client: null,
+			server: { name: 'Test Server' },
+			state: { oauthReqInfo: { clientId: 'client-a' } },
+		})
+		const html = await response.text()
+
+		expect(html).toContain(`formaction="${deny}"`)
+	})
 })

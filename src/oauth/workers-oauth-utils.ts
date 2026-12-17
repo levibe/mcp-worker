@@ -260,6 +260,10 @@ export function renderApprovalDialog(request: Request, options: ApprovalDialogOp
 	// as an approval wherever such code still runs, such as an isolate left behind by a rollback.
 	// Code that never routed the deny path answers it 404, and a 404 approves nothing.
 	const formPath = sanitizeHtml(new URL(request.url).pathname)
+	// Trailing slashes go before the suffix: at `/` a bare append would give `//deny`, which a
+	// browser reads as the protocol-relative URL `https://deny/` and would post the form's state
+	// off-origin; at `/authorize/` it would give a path nothing routes.
+	const denyPath = `${formPath.replace(/\/+$/, '')}/deny`
 
 	// These four are the only client-supplied values that end up inside an `href` or `src`, so
 	// they need the scheme checked as well as the HTML escaped. An empty result is what the
@@ -560,7 +564,7 @@ export function renderApprovalDialog(request: Request, options: ApprovalDialogOp
               <input type="hidden" name="state" value="${encodedState}">
               
               <div class="actions">
-                <button type="submit" name="decision" value="deny" formaction="${formPath}/deny" class="button button-secondary">Cancel</button>
+                <button type="submit" name="decision" value="deny" formaction="${denyPath}" class="button button-secondary">Cancel</button>
                 <button type="submit" name="decision" value="approve" class="button button-primary">Approve</button>
               </div>
             </form>
