@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-17
+
 ### Added
 
 - `approvalDialog.choices` replaces Continue with one button per choice, such as an identity provider, and `begin` receives the one pressed. With choices set, consent shows even for an already-approved client.
