@@ -28,7 +28,7 @@ function _encodeState(data: unknown): string {
 		return encodeBase64Json(data)
 	} catch (e) {
 		console.error('Error encoding state:', e)
-		throw new Error('Could not encode state')
+		throw new Error('Could not encode state', { cause: e })
 	}
 }
 
@@ -43,7 +43,7 @@ function decodeState(encoded: string): unknown {
 		return decodeBase64Json(encoded)
 	} catch (e) {
 		console.error('Error decoding state:', e)
-		throw new Error('Could not decode state')
+		throw new Error('Could not decode state', { cause: e })
 	}
 }
 
@@ -644,7 +644,12 @@ export async function parseRedirectApproval(
 	} catch (e) {
 		console.error('Error processing form submission:', e)
 		// Rethrow or handle as appropriate, maybe return a specific error response
-		throw new Error(`Failed to parse approval form: ${e instanceof Error ? e.message : String(e)}`)
+		throw new Error(
+			`Failed to parse approval form: ${e instanceof Error ? e.message : String(e)}`,
+			{
+				cause: e,
+			},
+		)
 	}
 
 	// Get existing approved clients

@@ -209,8 +209,12 @@ export const announceWithheldTools = <C>(
 
 ```ts
 export class HttpRequestError extends Error {
-	constructor(message: string, readonly status?: number,
-		readonly retryAfterMs?: number, options?: ErrorOptions)
+	constructor(
+		message: string,
+		readonly status?: number,
+		readonly retryAfterMs?: number,
+		options?: ErrorOptions,
+	)
 }
 
 export interface HttpClientOptions {
