@@ -262,6 +262,15 @@ describe('consent page theme and chrome', () => {
 		expect(html.match(/body\{[^}]*\}/)?.[0]).not.toContain('background')
 	})
 
+	it('gives a dark-only backdrop its layer, painted only in dark mode', async () => {
+		const html = await render({ server: { theme: { backdrop: { dark: 'black' } } } })
+
+		expect(html).toContain("body::before{content:'';position:fixed;inset:0;z-index:-2;")
+		expect(html).toContain('@media (prefers-color-scheme:dark){body::before{background:black}}')
+		expect(html).toMatch(/body\{[^}]*\}/)
+		expect(html.match(/body\{[^}]*\}/)?.[0]).not.toContain('background')
+	})
+
 	it('shows the footer, brand mark and links only when links are configured', async () => {
 		const bare = await render()
 		const html = await render({
