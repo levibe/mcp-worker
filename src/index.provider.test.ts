@@ -98,3 +98,30 @@ describe('plain http', () => {
 		},
 	)
 })
+
+describe('one isolate serving several hostnames', () => {
+	it('leaves the shared env untouched, so each hostname gets its own helpers', async () => {
+		const shared = { ...env }
+		const w = worker()
+
+		await w.fetch(new Request('https://one.example.com/authorize'), shared, {} as ExecutionContext)
+		await w.fetch(new Request('https://two.example.com/authorize'), shared, {} as ExecutionContext)
+
+		expect(shared).not.toHaveProperty('OAUTH_PROVIDER')
+	})
+
+	it('keeps answering each hostname with its own resource past the cache size', async () => {
+		const w = worker()
+		const resourceAt = async (host: string) =>
+			(
+				(await (
+					await get(w, `https://${host}/.well-known/oauth-protected-resource/mcp`)
+				).json()) as { resource: string }
+			).resource
+
+		for (let i = 0; i < 20; i += 1) await resourceAt(`h${i}.example.com`)
+
+		expect(await resourceAt('h0.example.com')).toBe('https://h0.example.com/mcp')
+		expect(await resourceAt('h19.example.com')).toBe('https://h19.example.com/mcp')
+	})
+})

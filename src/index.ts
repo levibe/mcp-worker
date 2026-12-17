@@ -174,6 +174,9 @@ export interface McpWorker<TEnv> {
 	purgeExpiredData(env: TEnv, options?: PurgeOptions): Promise<PurgeResult>
 }
 
+/** How many hostnames' providers one isolate keeps; see the cache in `createMcpWorker`. */
+const MAX_PROVIDERS = 16
+
 /** The hosts the provider allows an `http` resource on: `localhost`, `127.0.0.0/8` and `::1`. */
 const isLoopback = (hostname: string): boolean =>
 	hostname === 'localhost' || hostname === '[::1]' || /^127(?:\.\d{1,3}){3}$/.test(hostname)
@@ -336,8 +339,9 @@ export const createMcpWorker = <TEnv extends SignInSecrets, C, P extends A, A = 
 	 * is byte-for-byte what 0.x advertised to a client connecting at that hostname's route, which
 	 * is what the grants already in KV carry, so nobody is signed out; the provider compares
 	 * audiences exactly, so a trailing slash here would sign everyone out. Cached for the
-	 * isolate's lifetime, like the announcement flag, and bounded by the hostnames routed to the
-	 * Worker.
+	 * isolate's lifetime, like the announcement flag. A wildcard route lets a caller invent
+	 * hostnames, so the cache holds `MAX_PROVIDERS` and drops the oldest past that: an evicted
+	 * hostname costs a rebuild, never a wrong answer.
 	 */
 	const providers = new Map<string, OAuthProvider<TEnv>>()
 
@@ -355,9 +359,14 @@ export const createMcpWorker = <TEnv extends SignInSecrets, C, P extends A, A = 
 			let provider = providers.get(origin)
 			if (provider === undefined) {
 				provider = providerFor(`${origin}${route}`)
+				if (providers.size >= MAX_PROVIDERS) providers.delete(providers.keys().next().value!)
 				providers.set(origin, provider)
 			}
-			return provider.fetch(request, env, ctx)
+			// A shallow copy per request, because the provider attaches its helpers to `env` only
+			// when `OAUTH_PROVIDER` is unset, and Workers hands an isolate's requests one `env`
+			// object: the first hostname's helpers, bound to its resource, would serve every other
+			// hostname's sign-in.
+			return provider.fetch(request, { ...env }, ctx)
 		},
 		purgeExpiredData: (env, purgeOptions) => sweeper.purgeExpiredData(env, purgeOptions),
 	}
