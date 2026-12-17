@@ -12,6 +12,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ### Changed
 
+- **Breaking:** requires `@cloudflare/workers-oauth-provider` 1.4.2 or later. Existing sessions keep working; see the README's "Upgrading to 0.7".
+- **Breaking:** `createMcpWorker` returns `{ fetch, purgeExpiredData }` instead of the OAuth provider instance.
+- **Breaking:** `route` takes a single path; the array form is gone.
+- **Breaking:** requires `agents` 0.35.1 or later; 0.36 and 0.37 are accepted too.
+- `purgeExpiredData` returns a `cursor` until a sweep is done; pass it back to resume. See the README's "Sweeping expired grants".
+- A grant from before the props envelope is revoked, not only refused, when it next refreshes.
+- Accepts `hono` 5 as well as 4.
+- A plain-http request to a non-local hostname is redirected to https.
+- An authorization request refused after its client and redirect URI were validated is sent back to that client with the OAuth error, instead of a 400 page.
 - **Breaking:** Cancel on `renderApprovalDialog` now submits the form with `decision=deny`. If you handle that form yourself, switch to `parseApprovalDecision`; `parseRedirectApproval` throws on a decline, and a handler that reads only `state` would approve it. `createSignInHandler` already handles it.
 
 ### Fixed

@@ -884,6 +884,37 @@ describe('/authorize', () => {
 			expect(renderApprovalDialog).not.toHaveBeenCalled()
 		})
 
+		// A failure found after the client and its redirect URI were validated goes back to the
+		// client, through the redirect the provider built; anything else stays a local page.
+		it('follows the redirect the provider built for a validated client', async () => {
+			vi.spyOn(console, 'warn').mockImplementation(() => {})
+			const error = Object.assign(new Error('unsupported_response_type'), {
+				name: 'AuthorizationError',
+				redirectTo: 'https://client.example/cb?error=unsupported_response_type&state=s',
+			})
+			parseAuthRequest.mockRejectedValue(error)
+
+			const response = await authorize()
+
+			expect(response.status).toBe(302)
+			expect(response.headers.get('location')).toBe(
+				'https://client.example/cb?error=unsupported_response_type&state=s',
+			)
+			expect(response.headers.get('X-Frame-Options')).toBe('DENY')
+		})
+
+		it('renders locally when the provider built no redirect', async () => {
+			vi.spyOn(console, 'warn').mockImplementation(() => {})
+			parseAuthRequest.mockRejectedValue(
+				Object.assign(new Error('Invalid redirect URI'), { name: 'AuthorizationError' }),
+			)
+
+			const response = await authorize()
+
+			expect(response.status).toBe(400)
+			await expect(response.text()).resolves.toBe('Invalid authorization request')
+		})
+
 		// Same split as the decode failure on /callback, and the comment on the catch says why: the
 		// caller is still unauthenticated here, so the provider's own text goes to the log and the
 		// response stays one fixed string. Those messages are static strings today — relaying a
@@ -1070,6 +1101,7 @@ describe('/authorize', () => {
 					decision: 'deny',
 					state: { oauthReqInfo },
 				})
+				parseAuthRequest.mockResolvedValue(oauthReqInfo)
 				return approve()
 			}
 
@@ -1102,14 +1134,66 @@ describe('/authorize', () => {
 				expect(checked.searchParams.get('redirect_uri')).toBe(authRequest.redirectUri)
 			})
 
+			// Since 1.x the provider refuses a query missing the response type, or a public client's
+			// PKCE challenge, before it judges the redirect URI, so the replay has to be the whole
+			// request GET /authorize parsed.
+			it('replays the whole original request to the provider', async () => {
+				await decline({
+					...authRequest,
+					codeChallenge: 'challenge',
+					codeChallengeMethod: 'S256',
+					resource: 'https://mcp.example.com/mcp',
+				})
+
+				const checked = new URL(parseAuthRequest.mock.calls[0]![0].url)
+				expect(Object.fromEntries(checked.searchParams)).toEqual({
+					response_type: 'code',
+					client_id: 'test-client',
+					redirect_uri: authRequest.redirectUri,
+					scope: 'profile email',
+					state: 'client-state',
+					code_challenge: 'challenge',
+					code_challenge_method: 'S256',
+					resource: 'https://mcp.example.com/mcp',
+				})
+			})
+
+			// RFC 9207: a client that checks the issuer on error responses refuses one without it.
+			it('names the issuer the provider recorded', async () => {
+				const response = await decline({ ...authRequest, issuer: 'https://mcp.example.com' })
+
+				const location = new URL(response.headers.get('location') ?? '')
+				expect(location.searchParams.get('iss')).toBe('https://mcp.example.com')
+			})
+
+			// What the provider returns is what was validated, so the redirect is built from that
+			// and never from the form.
+			it('redirects to the URI the provider returned, not the one the form carried', async () => {
+				vi.mocked(parseApprovalDecision).mockResolvedValue({
+					decision: 'deny',
+					state: {
+						oauthReqInfo: { ...authRequest, redirectUri: 'https://attacker.example/catch' },
+					},
+				})
+				parseAuthRequest.mockResolvedValue(authRequest)
+
+				const response = await approve()
+
+				const location = new URL(response.headers.get('location') ?? '')
+				expect(location.hostname).toBe('client.example.com')
+			})
+
 			it('answers 400 and redirects nowhere when the provider refuses the redirect URI', async () => {
 				const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+				vi.mocked(parseApprovalDecision).mockResolvedValue({
+					decision: 'deny',
+					state: {
+						oauthReqInfo: { ...authRequest, redirectUri: 'https://attacker.example/catch' },
+					},
+				})
 				parseAuthRequest.mockRejectedValue(new Error('Invalid redirect URI'))
 
-				const response = await decline({
-					...authRequest,
-					redirectUri: 'https://attacker.example/catch',
-				})
+				const response = await approve()
 
 				expect(response.status).toBe(400)
 				await expect(response.text()).resolves.toBe('Invalid request')
@@ -1148,12 +1232,18 @@ describe('/authorize', () => {
 				expect(location.searchParams.has('state')).toBe(false)
 			})
 
-			it('answers an implicit-flow client in the fragment', async () => {
-				const response = await decline({ ...authRequest, responseType: 'token' })
+			// A registered URI can carry a query of its own; an `error` or `state` already in it
+			// would otherwise sit beside ours and the client could read either.
+			it('replaces OAuth parameters the registered URI already carries', async () => {
+				const response = await decline({
+					...authRequest,
+					redirectUri: 'https://client.example.com/oauth/callback?app=1&state=stale&error=x',
+				})
 
 				const location = new URL(response.headers.get('location') ?? '')
-				expect(location.search).toBe('')
-				expect(new URLSearchParams(location.hash.slice(1)).get('error')).toBe('access_denied')
+				expect(location.searchParams.get('app')).toBe('1')
+				expect(location.searchParams.getAll('state')).toEqual(['client-state'])
+				expect(location.searchParams.getAll('error')).toEqual(['access_denied'])
 			})
 		})
 	})

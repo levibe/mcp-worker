@@ -251,22 +251,25 @@ const text = (message: string, status: number) =>
 
 /**
  * Answers the dialog's Cancel the way RFC 6749 §4.1.2.1 answers a refusal: back to the client's
- * redirect URI with `error=access_denied` and the client's own `state`, so the client learns the
- * user declined and can close the window rather than wait on one that never finishes.
+ * redirect URI with `error=access_denied`, the client's own `state` and the issuer, so the client
+ * learns the user declined and can close the window rather than wait on one that never finishes.
  *
- * The redirect URI is the submitter's claim. The form's state is unsigned, and the approve path
- * leaves the URI to `completeAuthorization`, which checks it against the client's registration
- * and which this path never reaches. So it goes back through `parseAuthRequest`, the check
- * GET /authorize ran before the dialog rendered, rather than through a comparison of our own:
- * one of ours would miss the provider's loopback rule (any port on a loopback redirect, which
- * native clients rely on) and drift from it on every upgrade. Without the check, Cancel would
- * redirect wherever the form said.
+ * The request is the submitter's claim. The form's state is unsigned, and the approve path leaves
+ * it to `completeAuthorization`, which checks it against the client's registration and which this
+ * path never reaches. So it goes back through `parseAuthRequest` as the query GET /authorize
+ * parsed before the dialog rendered, and the redirect is built from what that returns rather than
+ * from the form: a check of our own would miss the provider's loopback rule (any port on a
+ * loopback redirect, which native clients rely on) and drift from it on every upgrade. Without
+ * the check, Cancel would redirect wherever the form said.
+ *
+ * The redirect mirrors the provider's `authorizationErrorRedirect`, which is not imported for the
+ * reason `validatedErrorRedirect` gives below.
  */
 const declineAuthorization = async <TEnv>(
 	c: HonoContext<TEnv>,
 	request: Record<string, unknown>,
 ): Promise<Response> => {
-	const { clientId, redirectUri, responseType, state } = request
+	const { clientId, redirectUri } = request
 	if (
 		typeof clientId !== 'string' ||
 		!clientId ||
@@ -276,15 +279,26 @@ const declineAuthorization = async <TEnv>(
 		return text('Invalid request', 400)
 	}
 
-	// The client and URI are what the check is about. The PKCE method is there because without one
-	// the provider reads the request as plain PKCE, which a deployment may refuse for reasons that
-	// have nothing to do with where a refusal is sent.
+	// The whole request, not only the client and URI: since 1.x the provider refuses a query
+	// without a response type, or without the PKCE challenge a public client must send, before it
+	// would say anything about where a refusal may go.
 	const check = new URL('/authorize', c.req.url)
-	check.searchParams.set('client_id', clientId)
-	check.searchParams.set('redirect_uri', redirectUri)
-	check.searchParams.set('code_challenge_method', 'S256')
+	const fields: [string, unknown][] = [
+		['response_type', request.responseType],
+		['client_id', clientId],
+		['redirect_uri', redirectUri],
+		['scope', Array.isArray(request.scope) ? request.scope.join(' ') : request.scope],
+		['state', request.state],
+		['code_challenge', request.codeChallenge],
+		['code_challenge_method', request.codeChallengeMethod],
+		['resource', request.resource],
+	]
+	for (const [name, value] of fields) {
+		if (typeof value === 'string' && value) check.searchParams.set(name, value)
+	}
+	let validated: AuthRequest
 	try {
-		await c.env.OAUTH_PROVIDER.parseAuthRequest(new Request(check))
+		validated = await c.env.OAUTH_PROVIDER.parseAuthRequest(new Request(check))
 	} catch (error) {
 		console.warn('parseAuthRequest rejected a declined request:', reasonFor(error))
 		return text('Invalid request', 400)
@@ -294,22 +308,35 @@ const declineAuthorization = async <TEnv>(
 	// parses, and a registration can hold one that doesn't.
 	let location: URL
 	try {
-		location = new URL(redirectUri)
+		location = new URL(validated.redirectUri)
 	} catch {
 		console.warn('A declined request carried a redirect URI that does not parse')
 		return text('Invalid request', 400)
 	}
 
-	const answer = new URLSearchParams({ error: 'access_denied' })
-	if (typeof state === 'string' && state) answer.set('state', state)
-	// The implicit flow answers in the fragment, the code flow in the query.
-	if (responseType === 'token') {
-		location.hash = answer.toString()
-	} else {
-		for (const [name, value] of answer) location.searchParams.set(name, value)
+	for (const name of ['error', 'error_description', 'error_uri', 'state', 'iss']) {
+		location.searchParams.delete(name)
 	}
+	location.searchParams.set('error', 'access_denied')
+	if (validated.state) location.searchParams.set('state', validated.state)
+	if (validated.issuer) location.searchParams.set('iss', validated.issuer)
 	return new Response(null, { headers: { location: location.toString() }, status: 302 })
 }
+
+/**
+ * The provider's ready-made error redirect back to the client, when the error carries one.
+ *
+ * Read by shape rather than `instanceof`: importing the class would load the provider's module,
+ * which imports `cloudflare:workers`. The provider sets `redirectTo` only once the client and its
+ * redirect URI are validated, so a value here is never an open redirect.
+ */
+const validatedErrorRedirect = (error: unknown): string | undefined =>
+	error instanceof Error &&
+	error.name === 'AuthorizationError' &&
+	'redirectTo' in error &&
+	typeof error.redirectTo === 'string'
+		? error.redirectTo
+		: undefined
 
 /**
  * Builds the response for a page descriptor, carrying the sealed flow cookie for what is left of
@@ -336,7 +363,10 @@ const pageResponse = (
 	return new Response(page.html, { headers, status: 200 })
 }
 
-/** Form fields as strings; a file upload has no place in a sign-in and is dropped. */
+/**
+ * Form or query fields as strings; a file upload has no place in a sign-in and is dropped, and
+ * so is a query value hono 5 types as possibly undefined.
+ */
 const stringFields = (body: Record<string, unknown>): Record<string, string> =>
 	Object.fromEntries(
 		Object.entries(body).filter((entry): entry is [string, string] => typeof entry[1] === 'string'),
@@ -444,9 +474,9 @@ export const createSignInHandler = <TEnv extends SignInSecrets, P extends A, A>(
 	 * string `clientId` and nothing else, and sealing it only proves we accepted it, not that it is
 	 * well-formed. `completeAuthorization` is what validates the fields that matter — it throws
 	 * when `redirectUri` is missing, when the client is not registered, and when the redirect URI
-	 * is not one that client registered, so there is no open redirect — and those throws are
-	 * caught below. Do not add `scope` to that list: it is only joined on the implicit-grant
-	 * branch, and every client here uses `responseType: 'code'`.
+	 * is not one that client registered, so there is no open redirect; since 1.x it also refuses a
+	 * response type, PKCE method or resource the server does not serve. Those throws are caught
+	 * below. Do not add `scope` to that list: it is stored as given, not checked.
 	 */
 	const finish = async (
 		c: HonoContext<TEnv>,
@@ -510,11 +540,22 @@ export const createSignInHandler = <TEnv extends SignInSecrets, P extends A, A>(
 		// The caller is still unauthenticated here, so it gets a fixed message and the provider's
 		// own text goes to the log instead. Those messages are static strings today, but relaying
 		// a dependency's error verbatim only stays safe until a release adds detail to one.
+		//
+		// The exception is a failure the provider found after it had validated the client and its
+		// redirect URI (an unsupported response type, say): OAuth sends that back to the client,
+		// with its state, and the provider has built the redirect, so it is followed rather than
+		// replaced by a page the client never sees. That redirect carries the provider's
+		// `error_description` on purpose: it goes to the client's own registered callback, which is
+		// where OAuth puts it, not into a page this server renders.
 		let oauthReqInfo: AuthRequest
 		try {
 			oauthReqInfo = await c.env.OAUTH_PROVIDER.parseAuthRequest(c.req.raw)
 		} catch (error) {
 			console.warn('parseAuthRequest rejected the request:', reasonFor(error))
+			const redirectTo = validatedErrorRedirect(error)
+			if (redirectTo !== undefined) {
+				return new Response(null, { status: 302, headers: { location: redirectTo } })
+			}
 			return text('Invalid authorization request', 400)
 		}
 
@@ -584,7 +625,7 @@ export const createSignInHandler = <TEnv extends SignInSecrets, P extends A, A>(
 			// request body can be consumed only once, and the state check below needs it first.
 			let params: Record<string, string>
 			if (step.method === 'GET') {
-				params = c.req.query()
+				params = stringFields(c.req.query())
 			} else {
 				try {
 					params = stringFields(await c.req.parseBody())
