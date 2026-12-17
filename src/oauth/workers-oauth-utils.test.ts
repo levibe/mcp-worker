@@ -372,7 +372,8 @@ describe('parseRedirectApproval and the Cancel button', () => {
 
 describe('renderApprovalDialog buttons', () => {
 	// Cancel was `onclick="window.history.back()"`, which in a popup has nowhere to go. As a
-	// submit it reaches POST /authorize, where a decline is answered on the client's redirect URI.
+	// submit it reaches POST /authorize/deny, where a decline is answered on the client's redirect
+	// URI.
 	it('submits Cancel as a decline and Approve as an approval', async () => {
 		const response = renderApprovalDialog(new Request('https://mcp.example.com/authorize'), {
 			client: null,
@@ -384,5 +385,20 @@ describe('renderApprovalDialog buttons', () => {
 		expect(html).toMatch(/<button type="submit" name="decision" value="deny"[^>]*>Cancel</)
 		expect(html).toMatch(/<button type="submit" name="decision" value="approve"[^>]*>Approve</)
 		expect(html).not.toContain('history.back')
+	})
+
+	// A handler that reads only `state` would read a decline posted to the approval path as an
+	// approval, so Cancel goes where such a handler has no route: a 404 approves nothing.
+	it("posts Cancel to the deny path and Approve to the dialog's own", async () => {
+		const response = renderApprovalDialog(new Request('https://mcp.example.com/authorize'), {
+			client: null,
+			server: { name: 'Test Server' },
+			state: { oauthReqInfo: { clientId: 'client-a' } },
+		})
+		const html = await response.text()
+
+		expect(html).toContain('<form method="post" action="/authorize">')
+		expect(html).toMatch(/<button[^>]*formaction="\/authorize\/deny"[^>]*>Cancel</)
+		expect(html).not.toMatch(/<button[^>]*formaction[^>]*>Approve</)
 	})
 })

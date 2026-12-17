@@ -135,8 +135,8 @@ const authorizeEnv = (overrides: Record<string, unknown> = {}) =>
 const authorize = (env = authorizeEnv(), origin = workerOrigin) =>
 	GoogleHandler.request(`${origin}/authorize`, undefined, env)
 
-const approve = (env = authorizeEnv(), origin = workerOrigin) =>
-	GoogleHandler.request(`${origin}/authorize`, { method: 'POST' }, env)
+const approve = (env = authorizeEnv(), origin = workerOrigin, path = '/authorize') =>
+	GoogleHandler.request(`${origin}${path}`, { method: 'POST' }, env)
 
 /** The Google consent URL a 302 points at, ready to be read parameter by parameter. */
 const googleUrl = (response: Response) => new URL(response.headers.get('location') ?? '')
@@ -1223,6 +1223,37 @@ describe('/authorize', () => {
 
 				expect(response.status).toBe(400)
 				expect(parseAuthRequest).not.toHaveBeenCalled()
+			})
+
+			// The deny path is what the dialog's Cancel posts to. It declines whatever the form's
+			// `decision` says, because declining is the outcome that cannot go wrong.
+			it('declines on the deny path even when the form says approve', async () => {
+				vi.mocked(parseApprovalDecision).mockResolvedValue({
+					decision: 'approve',
+					headers: { 'Set-Cookie': 'mcp_approved_clients=signed; Path=/' },
+					state: { oauthReqInfo: authRequest },
+				})
+
+				const response = await approve(authorizeEnv(), workerOrigin, '/authorize/deny')
+
+				expect(response.status).toBe(302)
+				expect(new URL(response.headers.get('location') ?? '').searchParams.get('error')).toBe(
+					'access_denied',
+				)
+				expect(response.headers.getSetCookie()).toEqual([])
+			})
+
+			it('checks the deny path the way it checks the approval path', async () => {
+				const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+				vi.mocked(parseApprovalDecision).mockRejectedValue(new Error('Invalid origin'))
+
+				const response = await approve(authorizeEnv(), workerOrigin, '/authorize/deny')
+
+				expect(response.status).toBe(400)
+				expect(warn).toHaveBeenCalledWith(
+					'parseApprovalDecision rejected the request:',
+					'Invalid origin',
+				)
 			})
 
 			it('leaves state off when the client sent none', async () => {

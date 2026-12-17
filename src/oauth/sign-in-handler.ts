@@ -575,7 +575,10 @@ export const createSignInHandler = <TEnv extends SignInSecrets, P extends A, A>(
 		})
 	})
 
-	app.post('/authorize', async (c) => {
+	// The dialog's Cancel posts to the deny path, so a decline never reaches code that reads only
+	// `state`; `renderApprovalDialog` has the reasoning. A deny path reached with any `decision`
+	// still declines, since declining is the outcome that cannot go wrong.
+	const answerApproval = async (c: HonoContext<TEnv>, declined: boolean) => {
 		const refused = await refusedAtGate(c)
 		if (refused) return refused
 
@@ -607,14 +610,17 @@ export const createSignInHandler = <TEnv extends SignInSecrets, P extends A, A>(
 			return text('Invalid request', 400)
 		}
 
-		if (approval.decision === 'deny') {
+		if (declined || approval.decision === 'deny') {
 			return declineAuthorization(c, state.oauthReqInfo)
 		}
 
 		// The approval cookie rides on this redirect alongside the flow cookie, which is the whole
 		// point of having approved: without it the next authorization asks again.
 		return startFlow(c, { ...state.oauthReqInfo }, approval.headers)
-	})
+	}
+
+	app.post('/authorize', (c) => answerApproval(c, false))
+	app.post('/authorize/deny', (c) => answerApproval(c, true))
 
 	for (const step of adapter.steps) {
 		app.on(step.method, step.path, async (c) => {

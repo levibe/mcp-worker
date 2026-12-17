@@ -21,7 +21,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 - Accepts `hono` 5 as well as 4.
 - A plain-http request to a non-local hostname is redirected to https.
 - An authorization request refused after its client and redirect URI were validated is sent back to that client with the OAuth error, instead of a 400 page.
-- **Breaking:** Cancel on `renderApprovalDialog` now submits the form with `decision=deny`. If you handle that form yourself, switch to `parseApprovalDecision`; `parseRedirectApproval` throws on a decline, and a handler that reads only `state` would approve it. `createSignInHandler` already handles it.
+- **Breaking:** Cancel on `renderApprovalDialog` now posts the form to `<dialog path>/deny` with `decision=deny`. If you handle that form yourself, route that path and read it with `parseApprovalDecision`; `parseRedirectApproval` throws on a decline. `createSignInHandler` already handles it.
 
 ### Fixed
 

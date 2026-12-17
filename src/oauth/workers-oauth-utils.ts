@@ -255,6 +255,12 @@ export function renderApprovalDialog(request: Request, options: ApprovalDialogOp
 	const clientName = client?.clientName ? sanitizeHtml(client.clientName) : 'Unknown MCP Client'
 	const serverDescription = server.description ? sanitizeHtml(server.description) : ''
 
+	// Cancel posts to `<path>/deny` rather than relying on `decision=deny` alone. A handler that
+	// predates the field reads only `state`, so a decline sent to the approval path would be read
+	// as an approval wherever such code still runs, such as an isolate left behind by a rollback.
+	// Code that never routed the deny path answers it 404, and a 404 approves nothing.
+	const formPath = sanitizeHtml(new URL(request.url).pathname)
+
 	// These four are the only client-supplied values that end up inside an `href` or `src`, so
 	// they need the scheme checked as well as the HTML escaped. An empty result is what the
 	// blocks below already treat as "no link", so a rejected URL renders as nothing at all.
@@ -550,11 +556,11 @@ export function renderApprovalDialog(request: Request, options: ApprovalDialogOp
             
             <p>This MCP Client is requesting to be authorized on ${serverName}. If you approve, you will be redirected to complete authentication.</p>
             
-            <form method="post" action="${new URL(request.url).pathname}">
+            <form method="post" action="${formPath}">
               <input type="hidden" name="state" value="${encodedState}">
               
               <div class="actions">
-                <button type="submit" name="decision" value="deny" class="button button-secondary">Cancel</button>
+                <button type="submit" name="decision" value="deny" formaction="${formPath}/deny" class="button button-secondary">Cancel</button>
                 <button type="submit" name="decision" value="approve" class="button button-primary">Approve</button>
               </div>
             </form>
