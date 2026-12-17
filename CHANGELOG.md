@@ -11,7 +11,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 - `approvalDialog.choices` replaces Continue with one button per choice, such as an identity provider, and `begin` receives the one pressed. With choices set, consent shows even for an already-approved client.
 - `{ retry: { message } }` from `begin` or a step shows the consent page again with the message.
 - `approvalDialog.nextStepDetail` puts longer guidance behind an info tip on the next-step line.
-- A pressed choice button shows a spinner and holds the other buttons until the page moves on.
+- A pressed choice button shows a spinner and holds the other choices until the page moves on.
+
+### Fixed
+
+- A consent page `decoration` shows in front of the `backdrop` again; since 0.8.0 the backdrop covered it.
 
 ## [0.8.0] - 2026-12-17
 
