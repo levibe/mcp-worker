@@ -9,8 +9,8 @@ importers:
   .:
     devDependencies:
       '@cloudflare/workers-oauth-provider':
-        specifier: ^0.8.3
-        version: 0.8.3
+        specifier: ^1.4.2
+        version: 1.4.2
       '@cloudflare/workers-types':
         specifier: ^4.20250101.0
         version: 4.20260702.1
@@ -33,8 +33,8 @@ importers:
         specifier: ^10.1.8
         version: 10.1.8(eslint@9.39.5)
       hono:
-        specifier: ^4.8.3
-        version: 4.12.32
+        specifier: ^5.0.0
+        version: 5.0.0
       lefthook:
         specifier: ^2.1.10
         version: 2.1.10
@@ -194,8 +194,8 @@ packages:
   '@cfworker/json-schema@4.1.1':
     resolution: {integrity: sha512-gAmrUZSGtKc3AiBL71iNWxDsyUC5uMaKKGdvzYsBoTW/xi42JQHl7eKV2OYzCUqvc+D2RCcf7EXY2iCyFIk6og==}
 
-  '@cloudflare/workers-oauth-provider@0.8.3':
-    resolution: {integrity: sha512-5dIeQlJTDKAQvy3GcrtWBhPvTb9lHeRp/m8MoostTkcrbrGImH8zKSdJhogQ5YSTFUCg+b7FBg38b7KCM/x3VQ==}
+  '@cloudflare/workers-oauth-provider@1.4.2':
+    resolution: {integrity: sha512-ftx1R3/q9QfFE0HkVB0IAKF1cYegd65UPPb1CKMwaTih4K3EJZVEaRxT1x63FEPcOoc0aec3xTKcwVXoCQcWCg==, tarball: https://registry.npmjs.org/@cloudflare/workers-oauth-provider/-/workers-oauth-provider-1.4.2.tgz}
 
   '@cloudflare/workers-types@4.20260702.1':
     resolution: {integrity: sha512-mOhf5TUEB1m2vPrxtqoIGfz0fUC9xyxRDx5gWHy5s+OCo6dcV+g7wI1R7gYCMFohhqF/2y2xeKVwMwCJjfn/WA==}
@@ -1398,8 +1398,12 @@ packages:
     engines: {node: '>= 0.4'}
 
   hono@4.12.32:
-    resolution: {integrity: sha512-XcuyW9qE2kJn07PkecMOBd5Vq/hMy7mmGw+idz1yblbg9N17ijJODrvPkn7/dwL3Kulj8LcRJ69DLOWf91dRUg==}
+    resolution: {integrity: sha512-XcuyW9qE2kJn07PkecMOBd5Vq/hMy7mmGw+idz1yblbg9N17ijJODrvPkn7/dwL3Kulj8LcRJ69DLOWf91dRUg==, tarball: https://registry.npmjs.org/hono/-/hono-4.12.32.tgz}
     engines: {node: '>=16.9.0'}
+
+  hono@5.0.0:
+    resolution: {integrity: sha512-+EP4+PFiq78pifh+iQKBQFkavoP37i+ZAPaV1cVdU+fpBRe25Sp1M2pwZb01Ixt5d3GL5Hndtv9V9pGHgw7hxw==, tarball: https://registry.npmjs.org/hono/-/hono-5.0.0.tgz}
+    engines: {node: '>=22.12.0'}
 
   html-escaper@2.0.2:
     resolution: {integrity: sha512-H2iMtd0I4Mt5eYiapRdIDjp+XzelXQ0tFE4JS7YFwFevXXMmOp9myNrUvCg0D6ws8iqkRPBfKHgbwig1SmlLfg==}
@@ -2313,7 +2317,7 @@ snapshots:
 
   '@cfworker/json-schema@4.1.1': {}
 
-  '@cloudflare/workers-oauth-provider@0.8.3': {}
+  '@cloudflare/workers-oauth-provider@1.4.2': {}
 
   '@cloudflare/workers-types@4.20260702.1': {}
 
@@ -3373,6 +3377,8 @@ snapshots:
       function-bind: 1.1.2
 
   hono@4.12.32: {}
+
+  hono@5.0.0: {}
 
   html-escaper@2.0.2: {}
 

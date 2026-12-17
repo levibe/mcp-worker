@@ -90,7 +90,7 @@ No type arguments: the factory infers the env from `signIn` and your own functio
 
 The factory owns two invariants that fail silently under local testing and loudly under load: the `McpServer` and the client are rebuilt for every request, and the withheld-tools announcement runs once per isolate from inside `fetch`. Do not reconstruct this wiring by hand to save a dependency; the doc comment on `createMcpWorker` explains what goes wrong.
 
-Defaults a deployment can override, each documented on `McpWorkerOptions`: `route` (`/mcp`, or an array to mount the endpoint on several paths at once: `['/mcp', '/']` also answers at a bare subdomain root, though the bare root works only for clients you drive yourself and not for Claude's hosted connector, which needs the `/mcp` URL; the doc comment on `route` explains why), `refreshTokenTTL` (90 days; a risk-posture decision, so state your own number when your deployment has its own argument), `clientRegistrationTTL` (400 days), `accessTokenTTL` (the OAuth provider library's default of one hour; when `refresh` hands tools an upstream access token, return a per-exchange `accessTokenTTL` from `refresh` instead, as "Refresh" below describes), `cacheHints` (five minutes on `tools/list`), and `allowedOriginHostnames` (widen browser origins one hostname at a time, never with a wildcard). `googleSignIn` takes `requireAllowedEmails` (off; when true, a blank or unset `ALLOWED_EMAILS` refuses every sign-in instead of admitting anyone; state it on a deployment whose tools are not for strangers).
+Defaults a deployment can override, each documented on `McpWorkerOptions`: `route` (`/mcp`; the OAuth resource is the request's origin followed by this path, so changing it on a live deployment signs every user out, and Claude's hosted connector needs a path rather than a bare root; the doc comment on `route` explains why), `refreshTokenTTL` (90 days; a risk-posture decision, so state your own number when your deployment has its own argument), `clientRegistrationTTL` (400 days), `accessTokenTTL` (the OAuth provider library's default of one hour; when `refresh` hands tools an upstream access token, return a per-exchange `accessTokenTTL` from `refresh` instead, as "Refresh" below describes), `cacheHints` (five minutes on `tools/list`), and `allowedOriginHostnames` (widen browser origins one hostname at a time, never with a wildcard). `googleSignIn` takes `requireAllowedEmails` (off; when true, a blank or unset `ALLOWED_EMAILS` refuses every sign-in instead of admitting anyone; state it on a deployment whose tools are not for strangers).
 
 ## Tool annotations
 
@@ -201,12 +201,40 @@ interface Env {
 - Read the Google props as `props.upstream` (`email`, `accessToken`, and `name` when Google supplies one) and the signed-in user as `props.user`.
 - Every grant issued before the upgrade answers `invalid_token` once and its user signs in again, because its props predate the envelope. Flows in progress at deploy also fail once.
 
+## Upgrading to 0.7
+
+0.7 moves to `@cloudflare/workers-oauth-provider` 1.x, which binds every token to one canonical resource.
+
+- Install `@cloudflare/workers-oauth-provider@^1.4.2`. `hono` 5 is supported alongside 4.
+- `route` takes one path. An array is a type error.
+- The factory returns `{ fetch, purgeExpiredData }` rather than the provider instance. `export default` works as before.
+- `purgeExpiredData` returns a `cursor` while a sweep is unfinished; see "Sweeping expired grants" below.
+- Nobody is signed out: the resource is `https://<host>/mcp`, the value 0.x advertised and existing grants carry. A grant bound to the bare origin, from a client that discovered through `/.well-known/oauth-protected-resource` before 0.6, fails its next refresh with `invalid_grant` and that user signs in once.
+
 ## The OAUTH_KV assumption
 
 The OAuth provider library looks up its KV namespace by the literal binding name `OAUTH_KV`. Nothing in the types enforces this, so a differently named binding fails at request time, not at deploy time. Bind it exactly:
 
 ```jsonc
 "kv_namespaces": [{ "binding": "OAUTH_KV", "id": "..." }]
+```
+
+### Sweeping expired grants
+
+KV expires most records by itself. `purgeExpiredData` sweeps what it misses (grants whose client is gone, tokens whose grant is gone) one batch per call, and returns a `cursor` until the sweep is done. Keep it between runs, or every run re-checks the same first batch:
+
+```ts
+const worker = createMcpWorker({/* … */})
+
+export default {
+	fetch: worker.fetch,
+	async scheduled(_event, env) {
+		const cursor = (await env.OAUTH_KV.get('purge-cursor')) ?? undefined
+		const result = await worker.purgeExpiredData(env, { batchSize: 100, cursor })
+		if (result.cursor) await env.OAUTH_KV.put('purge-cursor', result.cursor)
+		else await env.OAUTH_KV.delete('purge-cursor')
+	},
+} satisfies ExportedHandler<Env>
 ```
 
 ## The double-wrap trap
@@ -275,7 +303,7 @@ Worth knowing before changing anything, because each one looks refactorable into
 - **`errorFromResponse` is the single construction site** for transport errors raised once a response is in hand. The status and `Retry-After` are read off the `Response` itself rather than passed by a call site that has to remember to. Raising an `HttpRequestError` by hand inside that `try` makes a refusal the API stated plainly read as a request that never got an answer, and it gets sent again.
 - **`activate` has no rank.** The level vocabulary is `read < stage < write < delete`, plus `activate`, which no tool can declare and no ceiling can permit. "This server never activates anything" is a type, not a habit. A consumer that does activate things argues for its own declarable subset rather than forking the vocabulary.
 - **The retry policy is not configurable.** The status sets, timeouts, ladder, jitter, and spread are internal constants with their arguments attached in `http-client.ts`. The sets exist precisely so nobody adds 504 back to the write set; consumer-supplied sets would mean the package could no longer hold that line anywhere.
-- **The protected-resource metadata names only routes that exist.** The OAuth provider answers an RFC 9728 document at every path under `/.well-known/oauth-protected-resource` and derives the `resource` it advertises from the path it was asked at, so the path-less URL advertises the bare origin whether or not anything is mounted there; a client that discovers through it holds a grant whose RFC 8707 resource is a URL the worker 404s. The factory serves those documents for its mounted routes and refuses the rest, so `route` is what decides which ones exist: mount `/` and the path-less document starts being served, because there it is true. Answering it with the canonical endpoint instead is not open to us, because RFC 9728 §3.3 requires the returned `resource` to be identical to the identifier the metadata URL was built from and tells a client to discard a response where it is not.
+- **One OAuth provider per hostname.** The provider takes its canonical resource, every token's audience, when it is built, and compares it exactly, while the factory runs at module scope where no hostname is known. So `fetch` builds a provider per origin on first use, with `${origin}${route}` as the resource: what 0.x advertised at that hostname, and so what existing grants carry. A single provider with a hardcoded hostname, or a trailing slash, signs users out. The provider serves metadata only for that resource, so the path-less `/.well-known/oauth-protected-resource`, which once advertised the bare origin, answers 404.
 
 ## Development
 

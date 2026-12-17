@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking:** requires `@cloudflare/workers-oauth-provider` 1.4.2 or later. Existing sessions keep working; see the README's "Upgrading to 0.7".
+- **Breaking:** `createMcpWorker` returns `{ fetch, purgeExpiredData }` instead of the OAuth provider instance.
+- **Breaking:** `route` takes a single path; the array form is gone.
+- `purgeExpiredData` returns a `cursor` until a sweep is done; pass it back to resume. See the README's "Sweeping expired grants".
+- A grant from before the props envelope is revoked, not only refused, when it next refreshes.
+- Accepts `hono` 5 as well as 4.
+
 ## [0.6.0] - 2026-12-16
 
 ### Added

@@ -274,7 +274,10 @@ const pageResponse = (
 	return new Response(page.html, { headers, status: 200 })
 }
 
-/** Form fields as strings; a file upload has no place in a sign-in and is dropped. */
+/**
+ * Form or query fields as strings; a file upload has no place in a sign-in and is dropped, and
+ * so is a query value hono 5 types as possibly undefined.
+ */
 const stringFields = (body: Record<string, unknown>): Record<string, string> =>
 	Object.fromEntries(
 		Object.entries(body).filter((entry): entry is [string, string] => typeof entry[1] === 'string'),
@@ -382,9 +385,9 @@ export const createSignInHandler = <TEnv extends SignInSecrets, P extends A, A>(
 	 * string `clientId` and nothing else, and sealing it only proves we accepted it, not that it is
 	 * well-formed. `completeAuthorization` is what validates the fields that matter — it throws
 	 * when `redirectUri` is missing, when the client is not registered, and when the redirect URI
-	 * is not one that client registered, so there is no open redirect — and those throws are
-	 * caught below. Do not add `scope` to that list: it is only joined on the implicit-grant
-	 * branch, and every client here uses `responseType: 'code'`.
+	 * is not one that client registered, so there is no open redirect; since 1.x it also refuses a
+	 * response type, PKCE method or resource the server does not serve. Those throws are caught
+	 * below. Do not add `scope` to that list: it is stored as given, not checked.
 	 */
 	const finish = async (
 		c: HonoContext<TEnv>,
@@ -518,7 +521,7 @@ export const createSignInHandler = <TEnv extends SignInSecrets, P extends A, A>(
 			// request body can be consumed only once, and the state check below needs it first.
 			let params: Record<string, string>
 			if (step.method === 'GET') {
-				params = c.req.query()
+				params = stringFields(c.req.query())
 			} else {
 				try {
 					params = stringFields(await c.req.parseBody())

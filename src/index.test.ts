@@ -7,7 +7,7 @@
  */
 
 import { beforeEach, describe, expect, expectTypeOf, it, vi } from 'vitest'
-import OAuthProvider, { getOAuthApi } from '@cloudflare/workers-oauth-provider'
+import OAuthProvider from '@cloudflare/workers-oauth-provider'
 import { type CallToolResult, InMemoryTransport, McpServer } from '@modelcontextprotocol/server'
 import { createMcpHandler } from 'agents/mcp/server'
 import { z } from 'zod'
@@ -20,12 +20,10 @@ import {
 } from './index'
 import { toolFactory } from './registry/tool-registry'
 
-// The factory calls the provider's prototype `fetch` behind its own override, so the mock carries
-// one, set fresh in beforeEach. Its response is identifiable by its body, which is how the
-// metadata tests below tell a request the factory passed through from one it answered itself.
+// The factory calls `fetch` and `purgeExpiredData` on the providers it builds, so the mock's
+// prototype carries both, set fresh in beforeEach.
 vi.mock('@cloudflare/workers-oauth-provider', () => ({
 	default: vi.fn(),
-	getOAuthApi: vi.fn(),
 	OAuthError: class extends Error {
 		constructor(readonly code: string) {
 			super(code)
@@ -85,7 +83,11 @@ const providerMock = vi.mocked(OAuthProvider)
 const handlerMock = vi.mocked(createMcpHandler)
 const serverMock = vi.mocked(McpServer)
 
-/** The config object the factory handed the OAuth provider. */
+/**
+ * The config object the factory handed the OAuth provider. The factory builds the sweep's
+ * provider before any request, so the first call is always there to read; every provider gets
+ * the same options apart from the resource.
+ */
 const providerConfig = () =>
 	providerMock.mock.calls[0][0] as unknown as Record<string, unknown> & {
 		apiHandlers: Record<
@@ -122,6 +124,7 @@ beforeEach(() => {
 	// replaced so no test's delegation leaks into the next.
 	providerMock.mockClear()
 	providerMock.prototype.fetch = vi.fn(async () => new Response('delegated'))
+	providerMock.prototype.purgeExpiredData = vi.fn()
 	handlerMock.mockClear()
 	serverMock.mockClear()
 	servers = []
@@ -246,9 +249,8 @@ describe('the provider config', () => {
 		expect(providerConfig().accessTokenTTL).toBe(900)
 	})
 
-	// The provider hands the callback the grant and nothing of the request, so the env an adapter's
-	// refresh reads has to come from the factory's fetch. These pin that a request records it and
-	// that a revoke reaches the provider's own helpers with it.
+	// Since 1.2 the provider hands the callback the request's env, so an adapter's refresh reads
+	// its config from there and the provider can stay built once per origin.
 	describe('the env a refresh sees', () => {
 		const grantOptions = {
 			grantType: 'refresh_token',
@@ -257,22 +259,20 @@ describe('the provider config', () => {
 			grantId: 'grant-1',
 			scope: [],
 			requestedScope: [],
+			resource: 'https://mcp.example.com/mcp',
 			props: { user: { id: 'user-1', label: 'Ada' }, upstream: { session: 'old' } },
+			env,
 		}
 
-		const workerWithRefresh = (refresh: (input: unknown) => unknown) => {
-			const worker = createMcpWorker(
-				workerOptions({ signIn: { ...googleSignIn(), refresh } as never }),
-			)
-			const exchange = providerConfig().tokenExchangeCallback as (o: unknown) => Promise<unknown>
-			return { worker, exchange }
+		const exchangeWith = (signIn: unknown) => {
+			createMcpWorker(workerOptions({ signIn: signIn as never }))
+			return providerConfig().tokenExchangeCallback as (o: unknown) => Promise<unknown>
 		}
 
-		it('is the env of the request the provider was handed', async () => {
+		it('is the env the provider handed the callback', async () => {
 			const refresh = vi.fn(() => ({ upstream: { session: 'new' } }))
-			const { worker, exchange } = workerWithRefresh(refresh)
+			const exchange = exchangeWith({ ...googleSignIn(), refresh })
 
-			await worker.fetch(new Request('http://localhost/token'), env, {} as ExecutionContext)
 			const result = await exchange(grantOptions)
 
 			expect(refresh).toHaveBeenCalledWith(expect.objectContaining({ env }))
@@ -282,7 +282,7 @@ describe('the provider config', () => {
 		})
 
 		it("hands the provider a refresh's own accessTokenTTL over the worker's", async () => {
-			const worker = createMcpWorker(
+			createMcpWorker(
 				workerOptions({
 					accessTokenTTL: 3_600,
 					signIn: { ...googleSignIn(), refresh: () => ({ accessTokenTTL: 900 }) } as never,
@@ -290,34 +290,21 @@ describe('the provider config', () => {
 			)
 			const exchange = providerConfig().tokenExchangeCallback as (o: unknown) => Promise<unknown>
 
-			await worker.fetch(new Request('http://localhost/token'), env, {} as ExecutionContext)
-
 			expect(providerConfig().accessTokenTTL).toBe(3_600)
 			await expect(exchange(grantOptions)).resolves.toMatchObject({ accessTokenTTL: 900 })
 		})
 
-		it('refuses a refresh with server_error before any request has recorded one', async () => {
-			vi.spyOn(console, 'error').mockImplementation(() => {})
-			const refresh = vi.fn()
-			const { exchange } = workerWithRefresh(refresh)
-
-			await expect(exchange(grantOptions)).rejects.toThrow('server_error')
-			expect(refresh).not.toHaveBeenCalled()
-		})
-
-		it('revokes an ended grant through the provider helpers', async () => {
-			const revokeGrant = vi.fn(async () => {})
-			vi.mocked(getOAuthApi).mockReturnValue({ revokeGrant } as never)
+		// The provider revokes the grant itself on that code, so the factory needs no hand in it.
+		it('answers an ended session with invalid_grant', async () => {
 			vi.spyOn(console, 'warn').mockImplementation(() => {})
-			const { worker, exchange } = workerWithRefresh(() => {
-				throw new SignInExpired()
+			const exchange = exchangeWith({
+				...googleSignIn(),
+				refresh: () => {
+					throw new SignInExpired()
+				},
 			})
 
-			await worker.fetch(new Request('http://localhost/token'), env, {} as ExecutionContext)
 			await expect(exchange(grantOptions)).rejects.toThrow('invalid_grant')
-
-			expect(getOAuthApi).toHaveBeenCalledWith(providerConfig(), env)
-			expect(revokeGrant).toHaveBeenCalledWith('grant-1', 'user-1')
 		})
 	})
 
@@ -415,36 +402,10 @@ describe('the route and the origin allowlist', () => {
 		expect(handlerOptionsGiven().route).toBe('/api/mcp')
 	})
 
-	// A dedicated mcp.* subdomain makes the '/mcp' path redundant, so a deployment can mount the
-	// endpoint at several paths at once — typically the canonical '/mcp' plus a bare '/' alias, so
-	// the subdomain root is itself a working MCP endpoint. Each path needs its own apiHandlers key
-	// and its own inner route, or the half it missed 404s.
-	it('mounts an apiHandler at every route when given an array', () => {
-		createMcpWorker(workerOptions({ route: ['/mcp', '/'] }))
-
-		expect(Object.keys(providerConfig().apiHandlers)).toEqual(['/mcp', '/'])
-	})
-
-	it('hands each route its own inner route so the exact-match agrees', async () => {
-		createMcpWorker(workerOptions({ route: ['/mcp', '/'] }))
-
-		await fetchOnce('/')
-
-		expect(handlerOptionsGiven().route).toBe('/')
-	})
-
-	it('rejects an empty route array rather than silently dropping the endpoint', () => {
-		expect(() => createMcpWorker(workerOptions({ route: [] }))).toThrow(TypeError)
-	})
-
-	// The provider returns the first apiHandler whose route prefix-matches (every route but '/',
-	// which it matches exactly), so a prefix offered before the longer path it prefixes would
-	// shadow it — the request lands on the prefix's handler, whose inner exact-match then 404s
-	// the longer path. Offering the more specific route first is what stops that.
-	it('orders overlapping routes most-specific-first so a prefix cannot shadow', () => {
-		createMcpWorker(workerOptions({ route: ['/mcp', '/mcp/tools'] }))
-
-		expect(Object.keys(providerConfig().apiHandlers)).toEqual(['/mcp/tools', '/mcp'])
+	// The resource is the origin with the route appended, so a route without its slash would name
+	// another host.
+	it('refuses a route that is not a path', () => {
+		expect(() => createMcpWorker(workerOptions({ route: 'mcp' }))).toThrow(TypeError)
 	})
 
 	it('passes allowedOriginHostnames through when given', async () => {
@@ -594,102 +555,78 @@ describe('the server and handler options', () => {
 })
 
 /**
- * The provider serves an RFC 9728 document at every path under the well-known prefix, deriving the
- * `resource` it advertises from the path it was asked at — so left alone it advertises the bare
- * origin at the path-less URL, a resource a worker mounted only at '/mcp' serves nothing at. These
- * pin the scoping that stops that: a document is served for a mounted route and refused everywhere
- * else, and everything that is not a metadata request reaches the provider untouched.
+ * The provider takes its canonical resource at construction and the hostname is known only per
+ * request, so the factory builds one provider per origin. These pin the resource each is given,
+ * since every existing grant is bound to it exactly, and that nothing is rebuilt per request.
  */
-describe('the protected-resource metadata', () => {
-	const request = (
-		path: string,
-		over: Partial<StubOptions> = {},
-		headers: Record<string, string> = {},
-	) =>
-		createMcpWorker(workerOptions(over)).fetch(
-			new Request(`http://localhost${path}`, { headers }),
-			env,
-			{} as ExecutionContext,
+describe('the providers', () => {
+	const resources = () =>
+		providerMock.mock.calls.map(
+			([config]) =>
+				(config as { resourceMetadata: { resource: string } }).resourceMetadata.resource,
 		)
 
-	it('refuses the path-less document, which names a resource nothing is mounted at', async () => {
-		const response = await request('/.well-known/oauth-protected-resource')
+	const call = (worker: ReturnType<typeof createMcpWorker>, url: string) =>
+		worker.fetch(new Request(url), env, {} as ExecutionContext)
 
-		expect(response.status).toBe(404)
-		// A cached refusal would outlive a config change that mounts '/', so it is uncacheable.
-		expect(response.headers.get('Cache-Control')).toBe('no-store')
+	it('builds one per origin, keeping each for the isolate', async () => {
+		const worker = createMcpWorker(workerOptions())
+
+		await call(worker, 'https://one.example.com/mcp')
+		await call(worker, 'https://one.example.com/token')
+		await call(worker, 'https://two.example.com/mcp')
+
+		expect(resources()).toEqual([
+			'http://localhost/mcp',
+			'https://one.example.com/mcp',
+			'https://two.example.com/mcp',
+		])
 	})
 
-	it('refuses it with a trailing slash too, which names the same bare origin', async () => {
-		const response = await request('/.well-known/oauth-protected-resource/')
+	// What 0.x advertised at a hostname's route, and so what its grants carry. A trailing slash or
+	// a dropped path would sign every user out.
+	it('names the route on the origin, exactly', async () => {
+		const worker = createMcpWorker(workerOptions({ route: '/api/mcp' }))
 
-		expect(response.status).toBe(404)
+		await call(worker, 'https://One.Example.com:443/api/mcp?x=1')
+
+		expect(resources()).toEqual(['http://localhost/api/mcp', 'https://one.example.com/api/mcp'])
 	})
 
-	it('serves the document for the route it does mount', async () => {
-		const response = await request('/.well-known/oauth-protected-resource/mcp')
+	it('hands the request to the provider for its origin', async () => {
+		const worker = createMcpWorker(workerOptions())
+
+		const response = await call(worker, 'https://one.example.com/authorize')
 
 		expect(await response.text()).toBe('delegated')
+		const [context, ...others] = vi.mocked(providerMock.prototype.fetch).mock.contexts
+		expect(others).toHaveLength(0)
+		expect(context).toBe(providerMock.mock.instances[1])
 	})
 
-	// A deployment that mounts the root really does serve the bare origin, so the document naming
-	// it is honest there — the refusal is about what is mounted, not about the path-less shape.
-	it('serves the path-less document when the origin is itself a mounted route', async () => {
-		const response = await request('/.well-known/oauth-protected-resource', {
-			route: ['/mcp', '/'],
+	// The sweep only lists and deletes KV keys, so the loopback provider serves every hostname, and
+	// the cursor has to reach the caller or a scheduled sweep restarts from the first grant.
+	it('sweeps through the loopback provider, passing the cursor both ways', async () => {
+		const result = {
+			grantsChecked: 50,
+			grantsPurged: 1,
+			tokensChecked: 0,
+			tokensPurged: 0,
+			done: false,
+			cursor: 'grants:abc',
+		}
+		vi.mocked(providerMock.prototype.purgeExpiredData).mockResolvedValue(result)
+		const worker = createMcpWorker(workerOptions())
+
+		await expect(
+			worker.purgeExpiredData(env, { batchSize: 50, cursor: 'grants:xyz' }),
+		).resolves.toBe(result)
+		expect(providerMock.prototype.purgeExpiredData).toHaveBeenCalledWith(env, {
+			batchSize: 50,
+			cursor: 'grants:xyz',
 		})
-
-		expect(await response.text()).toBe('delegated')
-	})
-
-	it('follows the configured route rather than a hardcoded /mcp', async () => {
-		const served = await request('/.well-known/oauth-protected-resource/api/mcp', {
-			route: '/api/mcp',
-		})
-		const refused = await request('/.well-known/oauth-protected-resource/mcp', {
-			route: '/api/mcp',
-		})
-
-		expect(await served.text()).toBe('delegated')
-		expect(refused.status).toBe(404)
-	})
-
-	it('leaves every other request to the provider', async () => {
-		const response = await request('/authorize')
-
-		expect(await response.text()).toBe('delegated')
-	})
-
-	// Without the echo a browser client reads a CORS failure rather than the 404 the server sent,
-	// which is a worse answer to the same question.
-	it('echoes the Origin on the refusal, and sends no CORS header without one', async () => {
-		const withOrigin = await request(
-			'/.well-known/oauth-protected-resource',
-			{},
-			{ Origin: 'https://app.example.com' },
-		)
-		const withoutOrigin = await request('/.well-known/oauth-protected-resource')
-
-		expect(withOrigin.headers.get('Access-Control-Allow-Origin')).toBe('https://app.example.com')
-		// The echo varies by requester, so a shared cache must not replay one origin's answer to
-		// another.
-		expect(withOrigin.headers.get('Vary')).toBe('Origin')
-		expect(withoutOrigin.headers.get('Access-Control-Allow-Origin')).toBeNull()
-	})
-
-	// A browser preflights the GET (the MCP auth spec's MCP-Protocol-Version header is not
-	// safelisted), and a preflight must succeed for the GET to be sent at all — so OPTIONS reaches
-	// the provider even on a refused path, and the refusal itself arrives on the GET.
-	it('leaves OPTIONS preflights to the provider even on a refused path', async () => {
-		const response = await createMcpWorker(workerOptions()).fetch(
-			new Request('http://localhost/.well-known/oauth-protected-resource', {
-				method: 'OPTIONS',
-				headers: { Origin: 'https://app.example.com', 'Access-Control-Request-Method': 'GET' },
-			}),
-			env,
-			{} as ExecutionContext,
-		)
-
-		expect(await response.text()).toBe('delegated')
+		const [context, ...others] = vi.mocked(providerMock.prototype.purgeExpiredData).mock.contexts
+		expect(others).toHaveLength(0)
+		expect(context).toBe(providerMock.mock.instances[0])
 	})
 })

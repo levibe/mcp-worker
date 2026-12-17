@@ -20,15 +20,16 @@ minimumReleaseAgeStrict: true
 # exempt every future release too. Scoped this way each entry expires by
 # itself: the next release goes back through the full wait.
 #
-# These pins are copied from zendesk-mcp-cloudflare, whose lockfile these
-# modules were developed against. The oauth-provider entry exists because 0.8.3
-# (published 2026-07-29) was adopted there while still inside the window above,
-# and lockfile verification rejects it on a fresh install.
+# The oauth-provider entry is levibe/mcp-worker#40: 1.4.2 (published
+# 2026-12-09, a hardening patch over 1.4.1) was adopted on 2026-12-16, hours
+# inside the window above, and lockfile verification rejects it on a fresh
+# install until the window passes.
 #
-# The four below that are zendesk-mcp-cloudflare#40, the move to MCP revision
-# 2026-07-28. The spec and all of its implementations were published within a
-# day of each other on 2026-07-27 and 2026-07-28, so waiting the window out
-# means running a deprecated transport for a week rather than avoiding an
+# The other four are copied from zendesk-mcp-cloudflare, whose lockfile these
+# modules were developed against: zendesk-mcp-cloudflare#40, the move to MCP
+# revision 2026-07-28. The spec and all of its implementations were published
+# within a day of each other on 2026-07-27 and 2026-07-28, so waiting the window
+# out means running a deprecated transport for a week rather than avoiding an
 # unvetted release.
 #
 # Only `agents` is imported by this package. The rest are transitive: `client`
@@ -43,7 +44,7 @@ minimumReleaseAgeStrict: true
 # `agents@latest` does not fail — it quietly resolves to 0.18.0, which predates
 # createMcpHandler entirely.
 minimumReleaseAgeExclude:
-  - '@cloudflare/workers-oauth-provider@0.8.3'
+  - '@cloudflare/workers-oauth-provider@1.4.2'
   - '@modelcontextprotocol/core@2.0.0'
   - '@modelcontextprotocol/client@2.0.0'
   - '@modelcontextprotocol/sdk@1.30.0'
