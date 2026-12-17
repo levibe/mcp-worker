@@ -6,8 +6,10 @@ import type { ClientInfo } from '@cloudflare/workers-oauth-provider' // Adjust p
 // base64 round-trip goes through the UTF-8 helpers, because bare btoa throws on any code point
 // above U+00FF and these payloads carry callers' own text; and the module is typed by narrowing
 // from `unknown` rather than upstream's `any`s, so it holds the same `no-explicit-any: error`
-// as the rest of the package.
+// as the rest of the package. And the dialog's markup lives in `consent-page.ts`, and the
+// escaping helpers it shares with the rest of sign-in in `html.ts`.
 import { decodeBase64Json, decodeBase64Utf8, encodeBase64Json, encodeBase64Utf8 } from './base64'
+import { consentPage, type ConsentServer } from './consent-page'
 import { NO_FRAMING_HEADERS } from './framing'
 import { isRecord } from './narrow'
 
@@ -212,17 +214,19 @@ export async function clientIdAlreadyApproved(
  */
 export interface ApprovalDialogOptions {
 	/**
-	 * Client information to display in the approval dialog
+	 * The client asking for access. Only its name is shown, and only as the name it gave itself:
+	 * the links and contacts a client registers are its own claims, so the page does not repeat
+	 * them.
 	 */
 	client: ClientInfo | null
+	/** The server's identity and, optionally, how its consent page looks and what it lists. */
+	server: ConsentServer
 	/**
-	 * Server information to display in the approval dialog
+	 * The redirect URI the provider validated for this request, from `parseAuthRequest`. It is
+	 * where the page says the user goes back to, and the host known-client icons match on. Pass
+	 * nothing else here: the page states it as fact.
 	 */
-	server: {
-		name: string
-		logo?: string
-		description?: string
-	}
+	redirectUri?: string
 	/**
 	 * Arbitrary state data to pass through the approval flow
 	 * Will be encoded in the form and returned when approval is complete
@@ -236,345 +240,37 @@ export interface ApprovalDialogOptions {
 }
 
 /**
- * Renders an approval dialog for OAuth authorization
- * The dialog displays information about the client and server
- * and includes a form to submit approval
+ * Renders the consent page for an OAuth authorization: who is asking, what they will be able to
+ * do, and a form that approves or declines. `consent-page.ts` has the markup; this owns where the
+ * form posts.
  *
  * @param request - The HTTP request
  * @param options - Configuration for the approval dialog
  * @returns A Response containing the HTML approval dialog
  */
 export function renderApprovalDialog(request: Request, options: ApprovalDialogOptions): Response {
-	const { client, server, state } = options
-
-	// Encode state for form submission
-	const encodedState = encodeBase64Json(state)
-
-	// Sanitize any untrusted content
-	const serverName = sanitizeHtml(server.name)
-	const clientName = client?.clientName ? sanitizeHtml(client.clientName) : 'Unknown MCP Client'
-	const serverDescription = server.description ? sanitizeHtml(server.description) : ''
+	const { client, server, redirectUri, state } = options
 
 	// Cancel posts to `<path>/deny` rather than relying on `decision=deny` alone. A handler that
 	// predates the field reads only `state`, so a decline sent to the approval path would be read
 	// as an approval wherever such code still runs, such as an isolate left behind by a rollback.
 	// Code that never routed the deny path answers it 404, and a 404 approves nothing.
-	const formPath = sanitizeHtml(new URL(request.url).pathname)
+	const formPath = new URL(request.url).pathname
 	// Trailing slashes go before the suffix: at `/` a bare append would give `//deny`, which a
 	// browser reads as the protocol-relative URL `https://deny/` and would post the form's state
 	// off-origin; at `/authorize/` it would give a path nothing routes.
 	const denyPath = `${formPath.replace(/\/+$/, '')}/deny`
 
-	// These four are the only client-supplied values that end up inside an `href` or `src`, so
-	// they need the scheme checked as well as the HTML escaped. An empty result is what the
-	// blocks below already treat as "no link", so a rejected URL renders as nothing at all.
-	const logoUrl = server.logo ? sanitizeUrl(server.logo) : ''
-	const clientUri = client?.clientUri ? sanitizeUrl(client.clientUri) : ''
-	const policyUri = client?.policyUri ? sanitizeUrl(client.policyUri) : ''
-	const tosUri = client?.tosUri ? sanitizeUrl(client.tosUri) : ''
+	const html = consentPage({
+		server,
+		clientName: client?.clientName || undefined,
+		redirectUri,
+		formPath,
+		denyPath,
+		encodedState: encodeBase64Json(state),
+	})
 
-	// Client contacts
-	const contacts =
-		client?.contacts && client.contacts.length > 0 ? sanitizeHtml(client.contacts.join(', ')) : ''
-
-	// Get redirect URIs
-	const redirectUris =
-		client?.redirectUris && client.redirectUris.length > 0
-			? client.redirectUris.map((uri) => sanitizeHtml(uri))
-			: []
-
-	// Generate HTML for the approval dialog
-	const htmlContent = `
-    <!DOCTYPE html>
-    <html lang="en">
-      <head>
-        <meta charset="UTF-8">
-        <meta name="viewport" content="width=device-width, initial-scale=1.0">
-        <title>${clientName} | Authorization Request</title>
-        <style>
-          /* Modern, responsive styling with system fonts */
-          :root {
-            --primary-color: #0070f3;
-            --error-color: #f44336;
-            --border-color: #e5e7eb;
-            --text-color: #333;
-            --background-color: #fff;
-            --card-shadow: 0 8px 36px 8px rgba(0, 0, 0, 0.1);
-          }
-          
-          body {
-            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, 
-                         Helvetica, Arial, sans-serif, "Apple Color Emoji", 
-                         "Segoe UI Emoji", "Segoe UI Symbol";
-            line-height: 1.6;
-            color: var(--text-color);
-            background-color: #f9fafb;
-            margin: 0;
-            padding: 0;
-          }
-          
-          .container {
-            max-width: 600px;
-            margin: 2rem auto;
-            padding: 1rem;
-          }
-          
-          .precard {
-            padding: 2rem;
-            text-align: center;
-          }
-          
-          .card {
-            background-color: var(--background-color);
-            border-radius: 8px;
-            box-shadow: var(--card-shadow);
-            padding: 2rem;
-          }
-          
-          .header {
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            margin-bottom: 1.5rem;
-          }
-          
-          .logo {
-            width: 48px;
-            height: 48px;
-            margin-right: 1rem;
-            border-radius: 8px;
-            object-fit: contain;
-          }
-          
-          .title {
-            margin: 0;
-            font-size: 1.3rem;
-            font-weight: 400;
-          }
-          
-          .alert {
-            margin: 0;
-            font-size: 1.5rem;
-            font-weight: 400;
-            margin: 1rem 0;
-            text-align: center;
-          }
-          
-          .description {
-            color: #555;
-          }
-          
-          .client-info {
-            border: 1px solid var(--border-color);
-            border-radius: 6px;
-            padding: 1rem 1rem 0.5rem;
-            margin-bottom: 1.5rem;
-          }
-          
-          .client-name {
-            font-weight: 600;
-            font-size: 1.2rem;
-            margin: 0 0 0.5rem 0;
-          }
-          
-          .client-detail {
-            display: flex;
-            margin-bottom: 0.5rem;
-            align-items: baseline;
-          }
-          
-          .detail-label {
-            font-weight: 500;
-            min-width: 120px;
-          }
-          
-          .detail-value {
-            font-family: SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
-            word-break: break-all;
-          }
-          
-          .detail-value a {
-            color: inherit;
-            text-decoration: underline;
-          }
-          
-          .detail-value.small {
-            font-size: 0.8em;
-          }
-          
-          .external-link-icon {
-            font-size: 0.75em;
-            margin-left: 0.25rem;
-            vertical-align: super;
-          }
-          
-          .actions {
-            display: flex;
-            justify-content: flex-end;
-            gap: 1rem;
-            margin-top: 2rem;
-          }
-          
-          .button {
-            padding: 0.75rem 1.5rem;
-            border-radius: 6px;
-            font-weight: 500;
-            cursor: pointer;
-            border: none;
-            font-size: 1rem;
-          }
-          
-          .button-primary {
-            background-color: var(--primary-color);
-            color: white;
-          }
-          
-          .button-secondary {
-            background-color: transparent;
-            border: 1px solid var(--border-color);
-            color: var(--text-color);
-          }
-          
-          /* Responsive adjustments */
-          @media (max-width: 640px) {
-            .container {
-              margin: 1rem auto;
-              padding: 0.5rem;
-            }
-            
-            .card {
-              padding: 1.5rem;
-            }
-            
-            .client-detail {
-              flex-direction: column;
-            }
-            
-            .detail-label {
-              min-width: unset;
-              margin-bottom: 0.25rem;
-            }
-            
-            .actions {
-              flex-direction: column;
-            }
-            
-            .button {
-              width: 100%;
-            }
-          }
-        </style>
-      </head>
-      <body>
-        <div class="container">
-          <div class="precard">
-            <div class="header">
-              ${logoUrl ? `<img src="${logoUrl}" alt="${serverName} Logo" class="logo">` : ''}
-            <h1 class="title"><strong>${serverName}</strong></h1>
-            </div>
-            
-            ${serverDescription ? `<p class="description">${serverDescription}</p>` : ''}
-          </div>
-            
-          <div class="card">
-            
-            <h2 class="alert"><strong>${clientName || 'A new MCP Client'}</strong> is requesting access</h1>
-            
-            <div class="client-info">
-              <div class="client-detail">
-                <div class="detail-label">Name:</div>
-                <div class="detail-value">
-                  ${clientName}
-                </div>
-              </div>
-              
-              ${
-								clientUri
-									? `
-                <div class="client-detail">
-                  <div class="detail-label">Website:</div>
-                  <div class="detail-value small">
-                    <a href="${clientUri}" target="_blank" rel="noopener noreferrer">
-                      ${clientUri}
-                    </a>
-                  </div>
-                </div>
-              `
-									: ''
-							}
-              
-              ${
-								policyUri
-									? `
-                <div class="client-detail">
-                  <div class="detail-label">Privacy Policy:</div>
-                  <div class="detail-value">
-                    <a href="${policyUri}" target="_blank" rel="noopener noreferrer">
-                      ${policyUri}
-                    </a>
-                  </div>
-                </div>
-              `
-									: ''
-							}
-              
-              ${
-								tosUri
-									? `
-                <div class="client-detail">
-                  <div class="detail-label">Terms of Service:</div>
-                  <div class="detail-value">
-                    <a href="${tosUri}" target="_blank" rel="noopener noreferrer">
-                      ${tosUri}
-                    </a>
-                  </div>
-                </div>
-              `
-									: ''
-							}
-              
-              ${
-								redirectUris.length > 0
-									? `
-                <div class="client-detail">
-                  <div class="detail-label">Redirect URIs:</div>
-                  <div class="detail-value small">
-                    ${redirectUris.map((uri) => `<div>${uri}</div>`).join('')}
-                  </div>
-                </div>
-              `
-									: ''
-							}
-              
-              ${
-								contacts
-									? `
-                <div class="client-detail">
-                  <div class="detail-label">Contact:</div>
-                  <div class="detail-value">${contacts}</div>
-                </div>
-              `
-									: ''
-							}
-            </div>
-            
-            <p>This MCP Client is requesting to be authorized on ${serverName}. If you approve, you will be redirected to complete authentication.</p>
-            
-            <form method="post" action="${formPath}">
-              <input type="hidden" name="state" value="${encodedState}">
-              
-              <div class="actions">
-                <button type="submit" name="decision" value="deny" formaction="${denyPath}" class="button button-secondary">Cancel</button>
-                <button type="submit" name="decision" value="approve" class="button button-primary">Approve</button>
-              </div>
-            </form>
-          </div>
-        </div>
-      </body>
-    </html>
-  `
-
-	return new Response(htmlContent, {
+	return new Response(html, {
 		headers: { ...NO_FRAMING_HEADERS, 'Content-Type': 'text/html; charset=utf-8' },
 	})
 }
@@ -731,53 +427,4 @@ export async function parseApprovalDecision(
 	}
 
 	return { decision, headers, state }
-}
-
-/**
- * Sanitizes HTML content to prevent XSS attacks
- * @param unsafe - The unsafe string that might contain HTML
- * @returns A safe string with HTML special characters escaped
- */
-function sanitizeHtml(unsafe: string): string {
-	return unsafe
-		.replace(/&/g, '&amp;')
-		.replace(/</g, '&lt;')
-		.replace(/>/g, '&gt;')
-		.replace(/"/g, '&quot;')
-		.replace(/'/g, '&#039;')
-}
-
-/**
- * Sanitizes a URL destined for an `href` or `src` attribute, returning '' if it is not an
- * absolute http: or https: URL.
- *
- * Escaping alone is not enough here, which is the whole reason this exists. `sanitizeHtml`
- * stops a value breaking out of the attribute it sits in, but a dangerous scheme needs none
- * of the characters it escapes — `javascript:alert(document.cookie)` passes through it
- * completely untouched, and clicking the resulting link runs script on this worker's own
- * origin, which is also where the approval cookie lives.
- *
- * The check belongs here at the render boundary rather than only at registration.
- * `@cloudflare/workers-oauth-provider` validates these fields when a client registers, but
- * `/register` is public and ran for a long time under 0.0.5, which checked only that they
- * were strings. Records written then sit in KV with no TTL and are read back by `getClient`
- * unvalidated, so anything already planted keeps working indefinitely. Validating on the way
- * out holds regardless of what any given library version accepted on the way in.
- *
- * The parsed `href` is returned rather than the original input, so what renders is the
- * canonical, percent-encoded form of what a browser would resolve. It still goes through
- * `sanitizeHtml`, because URL parsing leaves characters like `'` alone in a path and those
- * would otherwise break out of the attribute.
- */
-function sanitizeUrl(unsafe: string): string {
-	let url: URL
-	try {
-		url = new URL(unsafe)
-	} catch {
-		return ''
-	}
-
-	if (url.protocol !== 'http:' && url.protocol !== 'https:') return ''
-
-	return sanitizeHtml(url.href)
 }

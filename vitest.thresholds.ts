@@ -72,6 +72,21 @@ export const coverageThresholds = {
 	// one-line delegation that the zendesk client's integration tests drive and this package's
 	// transport suite does not reach on its own — measured 92 at the lift.
 	'src/http/http-client.ts': { branches: 90, functions: 92 },
+	// Everything a client can put on the consent page goes through here, and each branch is
+	// either an escape or a decision about what the page claims (which icon, where the user goes
+	// back to), so an untested branch is an unreviewed claim.
+	'src/oauth/consent-page.ts': {
+		statements: 100,
+		branches: 100,
+		functions: 100,
+		lines: 100,
+	},
+	'src/oauth/html.ts': {
+		statements: 100,
+		branches: 100,
+		functions: 100,
+		lines: 100,
+	},
 	// The vendored approval module carries the one deliberate divergence from its original —
 	// a non-string clientId is refused rather than written into a cookie whose own reader
 	// then discards it wholesale, prior approvals included (#6) — and the tests naming that

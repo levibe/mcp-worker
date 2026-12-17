@@ -9,6 +9,7 @@ import {
 	openFlow,
 	sealFlow,
 } from './flow-cookie'
+import type { ConsentServer } from './consent-page'
 import type { FlowRecord } from './flow-cookie'
 import { NO_FRAMING_HEADERS } from './framing'
 import { isRecord } from './narrow'
@@ -238,9 +239,9 @@ export const isGrantProps = (props: unknown): props is GrantProps<unknown> =>
 	'upstream' in props
 
 export interface SignInHandlerOptions {
-	/** Shown on the approval dialog: the product identity, the one part of consent that is the
-	 *  app's rather than the mechanism's. */
-	approvalDialog: { name: string; description?: string; logo?: string }
+	/** Shown on the approval dialog: the product identity and the page's look, the parts of
+	 *  consent that are the app's rather than the mechanism's. */
+	approvalDialog: ConsentServer
 }
 
 /** Paths the OAuth provider answers before this handler ever sees a request. */
@@ -571,6 +572,7 @@ export const createSignInHandler = <TEnv extends SignInSecrets, P extends A, A>(
 		return renderApprovalDialog(c.req.raw, {
 			client: await c.env.OAUTH_PROVIDER.lookupClient(clientId),
 			server: options.approvalDialog,
+			redirectUri: oauthReqInfo.redirectUri,
 			state: { oauthReqInfo },
 		})
 	})

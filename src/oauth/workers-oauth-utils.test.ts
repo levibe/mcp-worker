@@ -154,12 +154,12 @@ describe('renderApprovalDialog framing', () => {
 	})
 })
 
-// #3. These fields are rendered into `href` and `src` attributes. `sanitizeHtml` escapes
+// #3. A client's registered links reached `href` attributes, and `sanitizeHtml` escapes
 // `&<>"'`, none of which a dangerous scheme needs, so `javascript:` used to reach the page
 // untouched and ran on this worker's own origin when clicked. `/register` is public and ran
 // under workers-oauth-provider 0.0.5, which checked only that these were strings, and records
-// written then have no TTL and are read back unvalidated — so the check has to be here at
-// render time, not only at registration.
+// written then have no TTL and are read back unvalidated. Since #45 the page shows none of a
+// client's links, which are only its own claims; the server logo is still checked at render.
 describe('renderApprovalDialog link schemes', () => {
 	const dangerous = [
 		['a javascript: URL', 'javascript:alert(document.cookie)'],
@@ -200,22 +200,30 @@ describe('renderApprovalDialog link schemes', () => {
 		expect(html).not.toContain('<img')
 	})
 
-	it('keeps http: and https: links, which are the whole point of the fields', async () => {
+	it("leaves out a client's own links, even well-formed ones, since they are only its claims", async () => {
 		const html = await renderWith({
 			clientUri: 'https://example.com/app',
 			policyUri: 'https://example.com/privacy',
 			tosUri: 'http://example.com/terms',
+			contacts: ['ops@example.com'],
 		})
 
-		expect(html).toContain('href="https://example.com/app"')
-		expect(html).toContain('href="https://example.com/privacy"')
-		expect(html).toContain('href="http://example.com/terms"')
+		expect(html).not.toContain('example.com')
 	})
 
-	it('escapes a quote an http: URL smuggles through, so it cannot end the attribute', async () => {
+	it('keeps an https: server logo', async () => {
+		const html = await renderWith({}, { name: 'Test Server', logo: 'https://example.com/logo.png' })
+
+		expect(html).toContain('src="https://example.com/logo.png"')
+	})
+
+	it('escapes a quote an https: logo URL smuggles through, so it cannot end the attribute', async () => {
 		// The URL parser leaves `'` alone in a path, so parsing is not on its own enough to make
 		// the value safe to interpolate — it still has to be escaped afterwards.
-		const html = await renderWith({ clientUri: 'https://example.com/it\'s"here' })
+		const html = await renderWith(
+			{},
+			{ name: 'Test Server', logo: 'https://example.com/it\'s"here' },
+		)
 
 		expect(html).toContain('&#039;')
 		expect(html).not.toContain('/it\'s"here')
@@ -374,7 +382,7 @@ describe('renderApprovalDialog buttons', () => {
 	// Cancel was `onclick="window.history.back()"`, which in a popup has nowhere to go. As a
 	// submit it reaches POST /authorize/deny, where a decline is answered on the client's redirect
 	// URI.
-	it('submits Cancel as a decline and Approve as an approval', async () => {
+	it('submits Cancel as a decline and Continue as an approval', async () => {
 		const response = renderApprovalDialog(new Request('https://mcp.example.com/authorize'), {
 			client: null,
 			server: { name: 'Test Server' },
@@ -383,13 +391,13 @@ describe('renderApprovalDialog buttons', () => {
 		const html = await response.text()
 
 		expect(html).toMatch(/<button type="submit" name="decision" value="deny"[^>]*>Cancel</)
-		expect(html).toMatch(/<button type="submit" name="decision" value="approve"[^>]*>Approve</)
+		expect(html).toMatch(/<button type="submit" name="decision" value="approve"[^>]*>Continue</)
 		expect(html).not.toContain('history.back')
 	})
 
 	// A handler that reads only `state` would read a decline posted to the approval path as an
 	// approval, so Cancel goes where such a handler has no route: a 404 approves nothing.
-	it("posts Cancel to the deny path and Approve to the dialog's own", async () => {
+	it("posts Cancel to the deny path and Continue to the dialog's own", async () => {
 		const response = renderApprovalDialog(new Request('https://mcp.example.com/authorize'), {
 			client: null,
 			server: { name: 'Test Server' },
@@ -397,9 +405,9 @@ describe('renderApprovalDialog buttons', () => {
 		})
 		const html = await response.text()
 
-		expect(html).toContain('<form method="post" action="/authorize">')
+		expect(html).toContain('<form method="post" action="/authorize" ')
 		expect(html).toMatch(/<button[^>]*formaction="\/authorize\/deny"[^>]*>Cancel</)
-		expect(html).not.toMatch(/<button[^>]*formaction[^>]*>Approve</)
+		expect(html).not.toMatch(/<button[^>]*formaction[^>]*>Continue</)
 	})
 
 	// `//deny` would be the protocol-relative URL https://deny/, posting the state off-origin.
