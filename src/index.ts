@@ -1,7 +1,7 @@
 import OAuthProvider, {
-	getOAuthApi,
-	OAuthError,
 	type OAuthProviderOptions,
+	type PurgeOptions,
+	type PurgeResult,
 } from '@cloudflare/workers-oauth-provider'
 import { McpServer, type McpServerOptions } from '@modelcontextprotocol/server'
 import { createMcpHandler, type CreateMcpHandlerOptions } from 'agents/mcp/server'
@@ -39,83 +39,6 @@ export type {
 	SignInStepInput,
 } from './oauth/sign-in-handler'
 export { SignInExpired } from './oauth/sign-in-handler'
-
-/**
- * RFC 9728 §3.1 builds a protected resource's metadata URL by inserting this segment between the
- * authority and the resource's own path. So whatever follows the prefix is the path of the
- * resource being asked about, and the path-less form asks about the bare origin.
- */
-const PROTECTED_RESOURCE_METADATA = '/.well-known/oauth-protected-resource'
-
-/**
- * Which resource a protected-resource metadata request is asking about, as a path, or null when
- * the request is not one of these at all. Both the bare prefix and the prefix with a trailing
- * slash name the origin itself, which is the '/' route.
- */
-const metadataResourcePath = (pathname: string): string | null => {
-	if (pathname === PROTECTED_RESOURCE_METADATA) return '/'
-	if (!pathname.startsWith(`${PROTECTED_RESOURCE_METADATA}/`)) return null
-	return pathname.slice(PROTECTED_RESOURCE_METADATA.length)
-}
-
-/**
- * The provider answers a protected-resource metadata request at every path under the well-known
- * prefix, deriving the `resource` it advertises from the path it was asked at — so
- * `/.well-known/oauth-protected-resource` advertises the bare origin whether or not an MCP
- * endpoint is mounted there. That is how a client configured with the '/mcp' URL ends up holding
- * a grant whose RFC 8707 resource is the origin: it discovered through the path-less document
- * and believed it. Nothing visibly breaks while requests still go to the configured URL, but the
- * token audience is wrong, and a client that treats the advertised `resource` as the endpoint is
- * pointed at a URL this worker 404s.
- *
- * So the metadata is scoped to the routes actually mounted, and this refuses every other path
- * under the prefix. Answering the path-less request with the canonical endpoint as its
- * `resource` is not open to us: RFC 9728 §3.3 requires the returned value to be identical to the
- * identifier the metadata URL was built from, and a client MUST NOT use a response where it is
- * not — so a conforming client would discard that document, and only the clients that caused
- * this would accept it. Refusing costs no discovery either, because the 401 from the endpoint
- * names the right document in `WWW-Authenticate`.
- *
- * The provider's own `resourceMetadata.resource` is not the lever. It is one static string
- * applied to both documents, so it cannot say "origin here, endpoint there", and it would have
- * to carry a hostname this package never sees — the origin is only known per request. And the
- * provider answers the well-known paths before any handler it is given, so the refusal has to
- * sit in front of its `fetch`.
- *
- * One dead end is accepted knowingly. The provider derives the 401's `resource_metadata`
- * pointer from the request pathname rather than the matched route, so an unauthenticated
- * request to a subpath like '/mcp/' is pointed at a document this refuses. Serving that
- * document anyway would advertise a resource the worker does not serve — the endpoint
- * exact-matches its route, so '/mcp/' 404s once authenticated — which is the defect this
- * exists to remove. The pointer misleads either way; refusing keeps the metadata honest.
- */
-const refuseUnmountedMetadata = (
-	request: Request,
-	routes: readonly string[],
-): Response | undefined => {
-	// OPTIONS is the provider's to answer even on a refused path: a browser preflights the GET
-	// (the MCP auth spec's MCP-Protocol-Version header is not safelisted), and a preflight must
-	// succeed for the GET to be sent at all — refuse it and the client reads an opaque CORS
-	// failure instead of the 404 the GET would have received.
-	if (request.method === 'OPTIONS') return undefined
-	const resourcePath = metadataResourcePath(new URL(request.url).pathname)
-	if (resourcePath === null || routes.includes(resourcePath)) return undefined
-	// The provider echoes the Origin on the documents it does serve, so the refusal echoes it
-	// too: without that a browser client reads a CORS failure instead of the 404 the server
-	// actually sent. The refusal must not outlive a config change that mounts the route, and the
-	// echo varies by requester — so no-store, matching the provider's own error responses, and
-	// Vary: Origin.
-	const origin = request.headers.get('Origin')
-	return new Response(`No MCP endpoint is served at ${resourcePath}`, {
-		status: 404,
-		headers: {
-			'Cache-Control': 'no-store',
-			Pragma: 'no-cache',
-			Vary: 'Origin',
-			...(origin === null ? {} : { 'Access-Control-Allow-Origin': origin }),
-		},
-	})
-}
 
 export interface McpWorkerOptions<TEnv extends SignInSecrets, C, P extends A, A = P> {
 	/** Passed to `new McpServer(...)` — rebuilt per request, never hoisted, by construction. */
@@ -161,28 +84,21 @@ export interface McpWorkerOptions<TEnv extends SignInSecrets, C, P extends A, A 
 	 */
 	accessTokenTTL?: number
 	/**
-	 * Which path the MCP endpoint answers on. Default '/mcp'. Whatever is passed reaches two
-	 * places that must agree — the `apiHandlers` key on the OAuth provider and
-	 * `createMcpHandler`'s own exact route match — because a route half-applied 404s the endpoint.
+	 * Which path the MCP endpoint answers on. Default '/mcp'. Whatever is passed reaches three
+	 * places that must agree: the `apiHandlers` key on the OAuth provider, `createMcpHandler`'s own
+	 * exact route match, and the OAuth resource, which is the request's origin followed by this
+	 * path. A route half-applied 404s the endpoint.
 	 *
-	 * An array mounts the same endpoint on several paths at once. The usual reason is a dedicated
-	 * mcp.* subdomain, where the '/mcp' suffix is redundant: `['/mcp', '/']` keeps the canonical
-	 * path working while also answering at the bare subdomain root, so a client can be pointed at
-	 * the subdomain itself. The provider matches '/' exactly rather than as a prefix, so a root
-	 * mount does not shadow '/authorize', '/token', '/register' or the OAuth metadata.
+	 * The resource is every token's audience, and the provider compares it exactly, so changing the
+	 * route of a live deployment signs every user out: their grants carry the old path.
 	 *
-	 * One caveat, established by testing against the live product: a bare root works for clients
-	 * you drive yourself — mcp-remote, the Inspector, an SDK client — but not for Claude's hosted
-	 * connector. That connector derives the OAuth resource from the exact URL it is given, so a
-	 * bare-origin URL ('https://host', no path) yields a bare-origin resource; the connector runs
-	 * the whole OAuth exchange and then does not open an MCP session against it. Redirecting '/' to
-	 * '/mcp' does not rescue it either — the connector follows the redirect but still keys the
-	 * resource off the URL that was entered. So the bare root is a convenience for clients you
-	 * control; a Claude connector has to be given the '/mcp' URL, and no server-side setting
-	 * changes that. Prefer a single '/mcp' route unless a self-driven client actually needs the
-	 * root alias.
+	 * Keep '/mcp' rather than mounting the bare root on a dedicated mcp.* subdomain. Claude's
+	 * hosted connector, tested against the live product, derives the OAuth resource from the exact
+	 * URL it is given; given a bare-origin URL it runs the whole OAuth exchange and then does not
+	 * open an MCP session, and redirecting '/' to '/mcp' does not rescue it. Clients you drive
+	 * yourself (mcp-remote, the Inspector, an SDK client) work at either.
 	 */
-	route?: string | string[]
+	route?: string
 	/**
 	 * Passed through to `createMcpHandler`. A request with no Origin header always passes, so
 	 * this only decides which browsers may call the endpoint — the default permits localhost
@@ -245,8 +161,29 @@ export interface McpWorkerOptions<TEnv extends SignInSecrets, C, P extends A, A 
 }
 
 /**
+ * What `createMcpWorker` returns, to `export default`: the Worker's `fetch`, plus the provider's
+ * KV sweep for a scheduled handler.
+ */
+export interface McpWorker<TEnv> {
+	fetch(request: Request, env: TEnv, ctx: ExecutionContext): Promise<Response>
+	/**
+	 * Sweeps expired and orphaned grants and tokens from `OAUTH_KV`, one batch per call. Returns a
+	 * `cursor` until the sweep is done; pass it back as `options.cursor` on the next call, or every
+	 * call re-checks the same first batch.
+	 */
+	purgeExpiredData(env: TEnv, options?: PurgeOptions): Promise<PurgeResult>
+}
+
+/** How many hostnames' providers one isolate keeps; see the cache in `createMcpWorker`. */
+const MAX_PROVIDERS = 16
+
+/** The hosts the provider allows an `http` resource on: `localhost`, `127.0.0.0/8` and `::1`. */
+const isLoopback = (hostname: string): boolean =>
+	hostname === 'localhost' || hostname === '[::1]' || /^127(?:\.\d{1,3}){3}$/.test(hostname)
+
+/**
  * Builds the whole Worker: the OAuth provider around a streamable-HTTP MCP endpoint, with
- * per-group tool ceilings resolved from config on every request. Returns the instance to
+ * per-group tool ceilings resolved from config on every request. Returns the worker to
  * `export default`.
  *
  * Two invariants live in here so that no consumer can reconstruct them wrongly, because both
@@ -255,8 +192,7 @@ export interface McpWorkerOptions<TEnv extends SignInSecrets, C, P extends A, A 
  * - The `McpServer` and the client are rebuilt for every request, inside the handler where
  *   nobody can hoist them. A shared instance answers sequential requests perfectly correctly;
  *   it comes apart only under concurrency, where the SDK refuses the overlapping request with a
- *   500 that only `onerror` hears about, and on the 2025-era lane of `agents` 0.20 the refusal
- *   also closes the instance, failing the request it was already serving.
+ *   500 that only `onerror` hears about.
  *
  * - The withheld-tools announcement runs once per isolate, from inside `fetch`, because the
  *   ceilings come from `env` and module scope never sees `env` on Workers. The factory is
@@ -265,20 +201,14 @@ export interface McpWorkerOptions<TEnv extends SignInSecrets, C, P extends A, A 
  */
 export const createMcpWorker = <TEnv extends SignInSecrets, C, P extends A, A = P>(
 	options: McpWorkerOptions<TEnv, C, P, A>,
-): OAuthProvider<TEnv> => {
+): McpWorker<TEnv> => {
 	let announced = false
 
-	// Normalized to an array and sorted most-specific-first. The OAuth provider returns the first
-	// apiHandler whose route prefix-matches (every route but '/', which it matches exactly), so a
-	// shorter route offered ahead of a longer path it prefixes would shadow it — the request would
-	// land on the prefix's handler and its inner exact-match would 404 the longer path. Longest
-	// first prevents that; '/' never shadows anything, so it simply sorts last. `.slice()` keeps
-	// the sort from mutating a caller's array.
-	const routes = (Array.isArray(options.route) ? options.route : [options.route ?? '/mcp'])
-		.slice()
-		.sort((a, b) => b.length - a.length)
-	if (routes.length === 0) {
-		throw new TypeError('route must include at least one path')
+	const route = options.route ?? '/mcp'
+	// The resource is built by appending the route to an origin, so a route without its leading
+	// slash would name another host entirely.
+	if (!route.startsWith('/')) {
+		throw new TypeError("route must be a path starting with '/'")
 	}
 	// The SDK checks this too, but inside the per-request server, where a bad value would answer
 	// every request with a 500 rather than fail the deploy.
@@ -288,7 +218,7 @@ export const createMcpWorker = <TEnv extends SignInSecrets, C, P extends A, A = 
 	}
 	// The Omit on handlerOptions is only a type, so a cast could still hand the handler a wildcard
 	// allowlist or an auth context other than the grant's. Dropped here so neither can arrive, and
-	// the allowlist set only when given, so unset keeps `agents`' default. The route is per handler.
+	// the allowlist set only when given, so unset keeps `agents`' default. The route is added below.
 	const {
 		allowedOriginHostnames: _allowedOriginHostnames,
 		authContext: _authContext,
@@ -334,7 +264,7 @@ export const createMcpWorker = <TEnv extends SignInSecrets, C, P extends A, A = 
 	 * would land `env` in the options argument. Calling the handler itself, which does take the
 	 * three, is what keeps `ctx.props` reaching `getMcpAuthContext()` inside a tool.
 	 */
-	const makeMcpHandler = (handlerRoute: string) => ({
+	const mcpHandler = {
 		fetch: (request: Request, env: TEnv, ctx: ExecutionContext): Promise<Response> => {
 			// Resolved once per request, like the server itself — it is a small parse of a small
 			// object, and per-request is what keeps a config-only deploy taking effect without a
@@ -375,25 +305,13 @@ export const createMcpWorker = <TEnv extends SignInSecrets, C, P extends A, A = 
 
 			return createMcpHandler(() => createServer(env, props, resolved.ceilings), {
 				...handlerOptions,
-				route: handlerRoute,
+				route,
 			})(request, env, ctx)
 		},
-	})
+	}
 
-	/**
-	 * The env of the requests this isolate answers, for the token exchange. The provider calls
-	 * `tokenExchangeCallback` with the grant and nothing of the request, so an adapter's `refresh`
-	 * could not otherwise reach its config. Read from a closure rather than threaded through,
-	 * because the provider is built once and its options are fixed.
-	 *
-	 * Sound because an isolate runs one version of one Worker, so every request it answers carries
-	 * the same bindings: a concurrent request overwriting this writes an equivalent env. It is the
-	 * same per-isolate lifetime the announcement flag above relies on.
-	 */
-	let isolateEnv: TEnv | undefined
-
-	const providerOptions: OAuthProviderOptions<TEnv> = {
-		apiHandlers: Object.fromEntries(routes.map((r) => [r, makeMcpHandler(r)])),
+	const providerOptions: Omit<OAuthProviderOptions<TEnv>, 'resourceMetadata'> = {
+		apiHandlers: { [route]: mcpHandler },
 		authorizeEndpoint: '/authorize',
 		clientRegistrationEndpoint: '/register',
 		defaultHandler: createSignInHandler(options.signIn, { approvalDialog: options.approvalDialog }),
@@ -401,33 +319,55 @@ export const createMcpWorker = <TEnv extends SignInSecrets, C, P extends A, A = 
 		refreshTokenTTL: options.refreshTokenTTL ?? 7_776_000,
 		...(options.accessTokenTTL !== undefined ? { accessTokenTTL: options.accessTokenTTL } : {}),
 		tokenEndpoint: '/token',
-		tokenExchangeCallback: createTokenExchange(options.signIn, {
-			env: () => {
-				if (isolateEnv !== undefined) return isolateEnv
-				// Unreachable while the fetch override below is in place: every request records its env
-				// before the provider sees it. Refused rather than run without config.
-				console.error('Token exchange ran before any request recorded an env')
-				throw new OAuthError('server_error', {
-					description: 'Token issuance is unavailable',
-					statusCode: 500,
-				})
-			},
-			revokeGrant: (env, grantId, userId) =>
-				getOAuthApi(providerOptions, env).revokeGrant(grantId, userId),
-		}),
+		tokenExchangeCallback: createTokenExchange(options.signIn),
 	}
-	const provider = new OAuthProvider(providerOptions)
+	const providerFor = (resource: string) =>
+		new OAuthProvider<TEnv>({ ...providerOptions, resourceMetadata: { resource } })
 
-	// Still the provider instance, not a wrapper around it, so a consumer keeps everything else on
-	// it (`purgeExpiredData` from a scheduled handler, for one). Only `fetch` changes: it records
-	// the env before the provider answers, the token endpoint included, and refuses metadata for a
-	// route this worker does not mount.
-	provider.fetch = (request, env, ctx) => {
-		isolateEnv = env
-		const refusal = refuseUnmountedMetadata(request, routes)
-		if (refusal) return Promise.resolve(refusal)
-		return OAuthProvider.prototype.fetch.call(provider, request, env, ctx)
+	/**
+	 * The sweep's provider. `purgeExpiredData` lists and deletes `grant:` and `token:` keys in
+	 * `OAUTH_KV` and never reads the resource, so a fixed loopback one serves every hostname's
+	 * records; loopback because it is the one `http` resource the provider accepts. Built here
+	 * rather than on first use so the provider's construction checks (lifetimes under 60
+	 * seconds, for one) fail the deploy instead of every request.
+	 */
+	const sweeper = providerFor(`http://localhost${route}`)
+
+	/**
+	 * One provider per origin, because the provider takes its canonical resource (every token's
+	 * audience) at construction, and the hostname is only known per request. `${origin}${route}`
+	 * is byte-for-byte what 0.x advertised to a client connecting at that hostname's route, which
+	 * is what the grants already in KV carry, so nobody is signed out; the provider compares
+	 * audiences exactly, so a trailing slash here would sign everyone out. Cached for the
+	 * isolate's lifetime, like the announcement flag. A wildcard route lets a caller invent
+	 * hostnames, so the cache holds `MAX_PROVIDERS` and drops the oldest past that: an evicted
+	 * hostname costs a rebuild, never a wrong answer.
+	 */
+	const providers = new Map<string, OAuthProvider<TEnv>>()
+
+	return {
+		fetch: (request, env, ctx) => {
+			const url = new URL(request.url)
+			// The provider accepts an `http` resource only on a loopback host, so `wrangler dev`
+			// works and a plain-http request to a real hostname would fail construction on every
+			// request. Send it to https, where its resource is the one its grants carry.
+			if (url.protocol === 'http:' && !isLoopback(url.hostname)) {
+				url.protocol = 'https:'
+				return Promise.resolve(Response.redirect(url.toString(), 308))
+			}
+			const { origin } = url
+			let provider = providers.get(origin)
+			if (provider === undefined) {
+				provider = providerFor(`${origin}${route}`)
+				if (providers.size >= MAX_PROVIDERS) providers.delete(providers.keys().next().value!)
+				providers.set(origin, provider)
+			}
+			// A shallow copy per request, because the provider attaches its helpers to `env` only
+			// when `OAUTH_PROVIDER` is unset, and Workers hands an isolate's requests one `env`
+			// object: the first hostname's helpers, bound to its resource, would serve every other
+			// hostname's sign-in.
+			return provider.fetch(request, { ...env }, ctx)
+		},
+		purgeExpiredData: (env, purgeOptions) => sweeper.purgeExpiredData(env, purgeOptions),
 	}
-
-	return provider
 }

@@ -5,7 +5,7 @@
  */
 
 import { OAuthError, type TokenExchangeCallbackOptions } from '@cloudflare/workers-oauth-provider'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
 // The library imports `cloudflare:workers`, which Node cannot load, so its error class is stood in
 // for with the two fields these tests read; the real one carries the same `code` and `statusCode`.
@@ -32,7 +32,9 @@ type Upstream = { refreshToken: string; accessToken?: string }
 const env: Env = { API_URL: 'https://api.example.com' }
 const user = { id: 'user-1', label: 'Ada' }
 
-const options = (over: Partial<TokenExchangeCallbackOptions> = {}): TokenExchangeCallbackOptions =>
+const options = (
+	over: Partial<TokenExchangeCallbackOptions<Env>> = {},
+): TokenExchangeCallbackOptions<Env> =>
 	({
 		grantType: 'refresh_token',
 		clientId: 'client-1',
@@ -40,9 +42,11 @@ const options = (over: Partial<TokenExchangeCallbackOptions> = {}): TokenExchang
 		grantId: 'grant-1',
 		scope: ['mcp'],
 		requestedScope: ['mcp'],
+		resource: 'https://mcp.example.com/mcp',
 		props: { user, upstream: { refreshToken: 'r1' } },
+		env,
 		...over,
-	}) as TokenExchangeCallbackOptions
+	}) as TokenExchangeCallbackOptions<Env>
 
 const adapter = (
 	refresh?: SignInAdapter<Env, Upstream>['refresh'],
@@ -52,12 +56,7 @@ const adapter = (
 	...(refresh ? { refresh } : {}),
 })
 
-let revokeGrant: ReturnType<
-	typeof vi.fn<(env: Env, grantId: string, userId: string) => Promise<void>>
->
-
-const exchangeFor = (a: SignInAdapter<Env, Upstream>) =>
-	createTokenExchange(a, { env: () => env, revokeGrant })
+const exchangeFor = (a: SignInAdapter<Env, Upstream>) => createTokenExchange(a)
 
 /** The OAuthError a rejected exchange carries, for asserting on its code. */
 const refusal = async (promise: Promise<unknown>): Promise<OAuthError> => {
@@ -68,10 +67,6 @@ const refusal = async (promise: Promise<unknown>): Promise<OAuthError> => {
 	expect(error).toBeInstanceOf(OAuthError)
 	return error as OAuthError
 }
-
-beforeEach(() => {
-	revokeGrant = vi.fn(async () => {})
-})
 
 describe('a grant from before the envelope', () => {
 	it('is refused as invalid_grant before the adapter runs', async () => {
@@ -231,8 +226,10 @@ describe('an adapter written as a class', () => {
 	})
 })
 
+// The provider revokes the grant, with its tokens, when the callback throws invalid_grant, so which
+// code a failure becomes decides whether the user's session survives it.
 describe('a refresh that fails', () => {
-	it('revokes the grant and answers invalid_grant when the upstream session has ended', async () => {
+	it('answers invalid_grant when the upstream session has ended', async () => {
 		vi.spyOn(console, 'warn').mockImplementation(() => {})
 
 		const error = await refusal(
@@ -244,7 +241,6 @@ describe('a refresh that fails', () => {
 		)
 
 		expect(error.code).toBe('invalid_grant')
-		expect(revokeGrant).toHaveBeenCalledWith(env, 'grant-1', 'user-1')
 	})
 
 	it("recognises another copy's SignInExpired by its name", async () => {
@@ -262,29 +258,11 @@ describe('a refresh that fails', () => {
 		)
 
 		expect(error.code).toBe('invalid_grant')
-		expect(revokeGrant).toHaveBeenCalledWith(env, 'grant-1', 'user-1')
-	})
-
-	it('still answers invalid_grant when the revoke itself fails', async () => {
-		vi.spyOn(console, 'warn').mockImplementation(() => {})
-		const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
-		revokeGrant.mockRejectedValue(new Error('KV is down'))
-
-		const error = await refusal(
-			exchangeFor(
-				adapter(() => {
-					throw new SignInExpired()
-				}),
-			)(options()),
-		)
-
-		expect(error.code).toBe('invalid_grant')
-		expect(logged).toHaveBeenCalledWith('Revoking an ended grant failed:', 'KV is down')
 	})
 
 	// A passing upstream outage must not cost the user their connection, so anything other than
-	// SignInExpired refuses this token without revoking the grant.
-	it('answers temporarily_unavailable and keeps the grant on any other throw', async () => {
+	// SignInExpired answers a code the provider does not revoke on.
+	it('answers temporarily_unavailable on any other throw', async () => {
 		const logged = vi.spyOn(console, 'error').mockImplementation(() => {})
 
 		const error = await refusal(
@@ -297,7 +275,6 @@ describe('a refresh that fails', () => {
 
 		expect(error.code).toBe('temporarily_unavailable')
 		expect(error.statusCode).toBe(503)
-		expect(revokeGrant).not.toHaveBeenCalled()
 		expect(logged).toHaveBeenCalledWith('Sign-in refresh failed:', 'upstream 502')
 	})
 })

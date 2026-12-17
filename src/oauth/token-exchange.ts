@@ -35,22 +35,17 @@ const usableTTL = (ttl: number | undefined): number | undefined => {
 	return usable
 }
 
-export interface TokenExchangeDeps<TEnv> {
-	/** The env of the request being answered. */
-	env: () => TEnv
-	revokeGrant: (env: TEnv, grantId: string, userId: string) => Promise<void>
-}
-
 /**
  * The provider's `tokenExchangeCallback`: the envelope check, then the adapter's `refresh`.
  *
  * Every refusal here is an `OAuthError`, because anything else the provider answers as a bare 500
- * and the client cannot tell a dead session from a broken server.
+ * and the client cannot tell a dead session from a broken server. An `invalid_grant` also has the
+ * provider revoke the grant and its tokens, so throwing it is the whole of ending a session.
  */
 export const createTokenExchange =
-	<TEnv, P extends A, A>(adapter: SignInAdapter<TEnv, P, A>, deps: TokenExchangeDeps<TEnv>) =>
+	<TEnv, P extends A, A>(adapter: SignInAdapter<TEnv, P, A>) =>
 	async (
-		options: TokenExchangeCallbackOptions,
+		options: TokenExchangeCallbackOptions<TEnv>,
 	): Promise<TokenExchangeCallbackResult | undefined> => {
 		// First, and before any adapter code: a grant minted before the props envelope still
 		// refreshes cleanly on its own, and its new access token answers 401 on the MCP route all the
@@ -67,14 +62,12 @@ export const createTokenExchange =
 			return undefined
 		}
 
-		const env = deps.env()
-
 		// Called as a method, the way the shell calls `gate` and `begin`, so an adapter written as a
 		// class keeps its `this`.
 		let result: SignInRefreshResult<P, A> | void
 		try {
 			result = await adapter.refresh({
-				env,
+				env: options.env,
 				upstream: options.props.upstream as P,
 				grant: {
 					type: grantType,
@@ -91,15 +84,10 @@ export const createTokenExchange =
 				error instanceof SignInExpired ||
 				(error instanceof Error && error.name === 'SignInExpired')
 			) {
-				// Revoked as well as refused: the grant still holds the dead session's props, and nothing
-				// else would remove them before the refresh token's TTL. A failed revoke is logged and
-				// does not change the answer — the client is told to sign in again either way.
+				// Refused as invalid_grant rather than only failed, because the grant still holds the dead
+				// session's props and the provider revokes it on that code; nothing else would remove them
+				// before the refresh token's TTL.
 				console.warn('The upstream session has ended; revoking the grant:', reasonFor(error))
-				try {
-					await deps.revokeGrant(env, options.grantId, options.userId)
-				} catch (revokeError) {
-					console.error('Revoking an ended grant failed:', reasonFor(revokeError))
-				}
 				throw new OAuthError('invalid_grant', {
 					description: 'The sign-in has ended; sign in again',
 				})

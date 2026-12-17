@@ -14,6 +14,9 @@ export default defineConfig({
 		// equivalent switch for them.
 		restoreMocks: true,
 		unstubGlobals: true,
+		// Run through Vite rather than handed to Node, so a test can stand in for the
+		// `cloudflare:workers` import it carries, which Node has no loader for.
+		server: { deps: { inline: ['@cloudflare/workers-oauth-provider'] } },
 		coverage: {
 			provider: 'v8',
 			// text and html are for reading locally. Run through a coding agent, the text

@@ -20,38 +20,15 @@ minimumReleaseAgeStrict: true
 # exempt every future release too. Scoped this way each entry expires by
 # itself: the next release goes back through the full wait.
 #
-# These pins are copied from zendesk-mcp-cloudflare, whose lockfile these
-# modules were developed against. The oauth-provider entry exists because 0.8.3
-# (published 2026-07-29) was adopted there while still inside the window above,
-# and lockfile verification rejects it on a fresh install.
-#
-# The four below that are zendesk-mcp-cloudflare#40, the move to MCP revision
-# 2026-07-28. The spec and all of its implementations were published within a
-# day of each other on 2026-07-27 and 2026-07-28, so waiting the window out
-# means running a deprecated transport for a week rather than avoiding an
-# unvetted release.
-#
-# Only `agents` is imported by this package. The rest are transitive: `client`
-# and the v1 `sdk` are both auto-installed peers of `agents`, and `client` pins
-# `core` exactly. The v1 entry is the surprising one and it is not a leftover —
-# `agents` still carries the deprecated McpAgent next to the stateless handler,
-# and that half is built on v1, so upgrading does not get us off the old SDK. It
-# leaves when McpAgent does.
-#
-# `agents` is here for the opposite reason, and it is the trap worth knowing
-# about: ^0.20.0 has no member old enough to pass, but asking for
-# `agents@latest` does not fail — it quietly resolves to 0.18.0, which predates
-# createMcpHandler entirely.
+# The oauth-provider entry is levibe/mcp-worker#40: 1.4.2 (published
+# 2026-12-09, a hardening patch over 1.4.1) was adopted on 2026-12-16, hours
+# inside the window above, and lockfile verification rejects it on a fresh
+# install until the window passes.
 minimumReleaseAgeExclude:
-  - '@cloudflare/workers-oauth-provider@0.8.3'
-  - '@modelcontextprotocol/core@2.0.0'
-  - '@modelcontextprotocol/client@2.0.0'
-  - '@modelcontextprotocol/sdk@1.30.0'
-  - 'agents@0.20.1'
+  - '@cloudflare/workers-oauth-provider@1.4.2'
 
-# agents 0.20.x pins its @modelcontextprotocol/server peer to exactly 2.0.0, and
-# every later agents pins one exact version too (2.4.0 as of 0.37.0), while this
-# package needs 2.3.0 or later for maxToolInputElements (GHSA-46jr-4wx8-v453).
+# agents pins its @modelcontextprotocol/server peer to one exact version (2.4.0
+# from 0.32 through 0.37), while this package needs 2.3.0 or later for maxToolInputElements (GHSA-46jr-4wx8-v453).
 # agents only wraps the SDK's own handler, so it runs on 2.5.0. This is the
 # same allowance the README asks consumers for; it silences the unmet-peer
 # warning here rather than changing what installs.
