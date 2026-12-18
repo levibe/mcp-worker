@@ -84,8 +84,8 @@ export interface McpWorkerOptions<TEnv extends SignInSecrets, C, P extends A, A 
 	/**
 	 * What the approval dialog lists and how it looks; see `ConsentServer`. Its `name` defaults to
 	 * `server.title ?? server.name` and its `logo` to one of `server.icons`, so a deployment states
-	 * its identity once; set either here to show something else, or `logo: ''` for the name's
-	 * initial. Top-level rather than on the adapter because consent is the shell's: every adapter
+	 * its identity once (a remote icon is then loaded by the page, as a remote `logo` would be); set
+	 * either here to show something else, or `logo: ''` for the name's initial. Top-level rather than on the adapter because consent is the shell's: every adapter
 	 * shows the same dialog before its own sign-in begins.
 	 */
 	approvalDialog?: Omit<ConsentServer, 'name'> & { name?: string }
