@@ -92,6 +92,22 @@ The factory owns two invariants that fail silently under local testing and loudl
 
 Defaults a deployment can override, each documented on `McpWorkerOptions`: `route` (`/mcp`; the OAuth resource is the request's origin followed by this path, so changing it on a live deployment signs every user out, and Claude's hosted connector needs a path rather than a bare root; the doc comment on `route` explains why), `refreshTokenTTL` (90 days; a risk-posture decision, so state your own number when your deployment has its own argument), `clientRegistrationTTL` (400 days), `accessTokenTTL` (the OAuth provider library's default of one hour; when `refresh` hands tools an upstream access token, return a per-exchange `accessTokenTTL` from `refresh` instead, as "Refresh" below describes), `cacheHints` (five minutes on `tools/list`), and `allowedOriginHostnames` (widen browser origins one hostname at a time, never with a wildcard). `googleSignIn` takes `requireAllowedEmails` (off; when true, a blank or unset `ALLOWED_EMAILS` refuses every sign-in instead of admitting anyone; state it on a deployment whose tools are not for strangers).
 
+## Server metadata and the favicon
+
+`server` is MCP's `Implementation`, announced to clients as `serverInfo`, so clients that show a server's name and icon can use `title`, `websiteUrl` and `icons`:
+
+```ts
+server: {
+	name: 'my-api',
+	title: 'My API',
+	version: '1.0.0',
+	websiteUrl: 'https://example.com',
+	icons: [{ src: 'data:image/png;base64,…', mimeType: 'image/png', sizes: ['128x128'] }],
+},
+```
+
+The Worker also serves `/favicon.ico` from those icons: a PNG, WebP or JPEG given as a base64 `data:` URL (PNG first, then the largest by `sizes`), cached for a week. Remote URLs are never fetched, so with no raster data URL (none, only SVG, only links) `/favicon.ico` stays a 404. List a PNG data URL beside an SVG to get both.
+
 ## Tool annotations
 
 Every registered tool carries MCP annotations, the hints a client reads when deciding whether to ask the user before a call. Registration derives the ones a tool's level settles:
