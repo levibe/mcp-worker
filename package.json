@@ -1,6 +1,6 @@
 {
 	"name": "@levibe/mcp-worker",
-	"version": "0.9.0",
+	"version": "0.10.0",
 	"description": "Shared MCP server infrastructure for Cloudflare Workers: tool registry with reach-level ceilings, a retrying fetch transport, and OAuth for MCP clients with pluggable sign-in",
 	"keywords": [
 		"cloudflare-workers",
