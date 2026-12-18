@@ -20,6 +20,10 @@ export const encodeBase64Utf8 = (text: string): string => {
 	return btoa(String.fromCharCode(...bytes))
 }
 
+/** Decodes base64 to its bytes. Throws, as `atob` does, on anything that is not base64. */
+export const decodeBase64Bytes = (encoded: string): Uint8Array =>
+	Uint8Array.from(atob(encoded), (char) => char.charCodeAt(0))
+
 /**
  * Decodes base64 back to text, reading the bytes as UTF-8 and falling back to the raw code
  * units when they are not.

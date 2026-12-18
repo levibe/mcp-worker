@@ -19,9 +19,13 @@ const env = {
 	OAUTH_KV: {} as KVNamespace,
 }
 
-const worker = (route?: string, accessTokenTTL?: number) =>
+const worker = ({
+	route,
+	accessTokenTTL,
+	icons,
+}: { route?: string; accessTokenTTL?: number; icons?: { src: string }[] } = {}) =>
 	createMcpWorker({
-		server: { name: 'Widget Server', version: '1.0.0' },
+		server: { name: 'Widget Server', version: '1.0.0', icons },
 		toolCategories: {},
 		signIn: googleSignIn(),
 		createClient: () => ({}),
@@ -58,7 +62,7 @@ describe('the protected-resource metadata', () => {
 
 	it('follows the configured route', async () => {
 		const response = await get(
-			worker('/api/mcp'),
+			worker({ route: '/api/mcp' }),
 			'https://one.example.com/.well-known/oauth-protected-resource/api/mcp',
 		)
 
@@ -78,7 +82,26 @@ describe('the protected-resource metadata', () => {
 // The provider validates its options when it is built, and the factory builds one at module scope,
 // so a bad lifetime fails the deploy rather than every request after it.
 it('refuses a lifetime the provider cannot store when the worker is built', () => {
-	expect(() => worker(undefined, 30)).toThrow()
+	expect(() => worker({ accessTokenTTL: 30 })).toThrow()
+})
+
+describe('the favicon', () => {
+	it("serves the server's raster icon on any hostname", async () => {
+		const response = await get(
+			worker({ icons: [{ src: `data:image/png;base64,${btoa('png')}` }] }),
+			'https://one.example.com/favicon.ico',
+		)
+
+		expect(response.status).toBe(200)
+		expect(response.headers.get('Content-Type')).toBe('image/png')
+		await expect(response.text()).resolves.toBe('png')
+	})
+
+	it('leaves the path to the sign-in shell without one, which answers 404', async () => {
+		const response = await get(worker(), 'https://one.example.com/favicon.ico')
+
+		expect(response.status).toBe(404)
+	})
 })
 
 describe('plain http', () => {

@@ -1,3 +1,4 @@
+import { decodeBase64Bytes } from './base64'
 import { isRecord } from './narrow'
 
 /**
@@ -100,10 +101,8 @@ const toBase64Url = (bytes: Uint8Array): string => {
 	return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
 }
 
-const fromBase64Url = (value: string): Uint8Array => {
-	const binary = atob(value.replace(/-/g, '+').replace(/_/g, '/'))
-	return Uint8Array.from(binary, (char) => char.charCodeAt(0))
-}
+const fromBase64Url = (value: string): Uint8Array =>
+	decodeBase64Bytes(value.replace(/-/g, '+').replace(/_/g, '/'))
 
 /**
  * Encrypts the record into a cookie value. Throws when the record cannot be serialized or would

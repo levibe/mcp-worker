@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## [Unreleased]
 
+### Added
+
+- `server` accepts every MCP `Implementation` field, such as `title`, `websiteUrl` and `icons`, and the Worker serves `/favicon.ico` from a raster `data:` URL among the icons.
+
 ### Changed
 
 - The consent page is wider (585px), and its sign-in buttons are 48px tall with 16px text.
