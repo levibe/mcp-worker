@@ -35,6 +35,22 @@ describe('choosing the icon', () => {
 		await expect(served(respond)).resolves.toEqual({ bytes: [2], type: 'image/png' })
 	})
 
+	it('prefers an icon not drawn for a dark background over a larger one that is', async () => {
+		const respond = faviconResponder([
+			{ src: dataUrl('image/png', 1), sizes: ['512x512'], theme: 'dark' },
+			{ src: dataUrl('image/png', 2), sizes: ['16x16'], theme: 'light' },
+			{ src: dataUrl('image/png', 3), sizes: ['32x32'] },
+		])
+
+		await expect(served(respond)).resolves.toMatchObject({ bytes: [3] })
+	})
+
+	it('still serves a dark-theme icon when it is the only one', async () => {
+		const respond = faviconResponder([{ src: dataUrl('image/png', 1), theme: 'dark' }])
+
+		await expect(served(respond)).resolves.toMatchObject({ bytes: [1] })
+	})
+
 	it('keeps the listed order between equals', async () => {
 		const respond = faviconResponder([
 			{ src: dataUrl('image/png', 1) },
@@ -96,10 +112,11 @@ describe('choosing the icon', () => {
 })
 
 describe('the response', () => {
-	it('carries a long Cache-Control', () => {
+	it('carries a long Cache-Control and refuses sniffing', () => {
 		const response = faviconResponder([{ src: dataUrl('image/png', 1) }])!()
 
 		expect(response.headers.get('Cache-Control')).toBe('public, max-age=604800')
+		expect(response.headers.get('X-Content-Type-Options')).toBe('nosniff')
 	})
 
 	it('decodes on the first request, not when built, and only once', async () => {

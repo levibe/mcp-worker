@@ -271,8 +271,8 @@ export interface SignInHandlerOptions {
 	 *  consent that are the app's rather than the mechanism's. */
 	approvalDialog: ConsentServer
 	/**
-	 * The server's icons, as `serverInfo` announces them. A raster `data:` URL among them (PNG first,
-	 * then the largest by `sizes`) is served at `/favicon.ico`; without one that path stays a 404.
+	 * The server's icons, as `serverInfo` announces them. A raster `data:` URL among them, picked as
+	 * `faviconResponder` says, is served at `/favicon.ico`; without one that path stays a 404.
 	 */
 	icons?: readonly FaviconSource[]
 }

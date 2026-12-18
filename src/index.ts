@@ -58,8 +58,7 @@ export interface McpWorkerOptions<TEnv extends SignInSecrets, C, P extends A, A 
 	/**
 	 * Passed to `new McpServer(...)` — rebuilt per request, never hoisted, by construction — and
 	 * announced as `serverInfo`, so `title`, `websiteUrl` and `icons` reach clients that show them.
-	 * A raster `data:` URL among `icons` (PNG first, then the largest by `sizes`) is also served at
-	 * `/favicon.ico`.
+	 * A raster `data:` URL among `icons` is also served at `/favicon.ico`; the README says which.
 	 */
 	server: Implementation
 	toolCategories: Record<string, ToolDefinition<C>[]>
