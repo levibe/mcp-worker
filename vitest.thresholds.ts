@@ -122,6 +122,14 @@ export const coverageThresholds = {
 		functions: 100,
 		lines: 100,
 	},
+	// Which of a server's icons the Worker serves publicly at /favicon.ico, and the rule that a
+	// remote URL is never one of them.
+	'src/favicon.ts': {
+		statements: 100,
+		branches: 100,
+		functions: 100,
+		lines: 100,
+	},
 	// The seal: each refusal here is a way a record an attacker shaped could otherwise reach a step.
 	'src/oauth/flow-cookie.ts': {
 		statements: 100,

@@ -3,8 +3,9 @@ import OAuthProvider, {
 	type PurgeOptions,
 	type PurgeResult,
 } from '@cloudflare/workers-oauth-provider'
-import { McpServer, type McpServerOptions } from '@modelcontextprotocol/server'
+import { type Implementation, McpServer, type McpServerOptions } from '@modelcontextprotocol/server'
 import { createMcpHandler, type CreateMcpHandlerOptions } from 'agents/mcp/server'
+import { faviconResponder } from './favicon'
 import type { ConsentServer } from './oauth/consent-page'
 import {
 	createSignInHandler,
@@ -55,8 +56,12 @@ export { KNOWN_CLIENTS } from './oauth/client-icons'
 export type { KnownClient } from './oauth/client-icons'
 
 export interface McpWorkerOptions<TEnv extends SignInSecrets, C, P extends A, A = P> {
-	/** Passed to `new McpServer(...)` — rebuilt per request, never hoisted, by construction. */
-	server: { name: string; version: string; description?: string }
+	/**
+	 * Passed to `new McpServer(...)` — rebuilt per request, never hoisted, by construction — and
+	 * announced as `serverInfo`, so `title`, `websiteUrl` and `icons` reach clients that show them.
+	 * A raster `data:` URL among `icons` is also served at `/favicon.ico`; the README says which.
+	 */
+	server: Implementation
 	toolCategories: Record<string, ToolDefinition<C>[]>
 	/**
 	 * How users sign in, e.g. `googleSignIn({ requireAllowedEmails: true })`. Required rather
@@ -360,6 +365,8 @@ export const createMcpWorker = <TEnv extends SignInSecrets, C, P extends A, A = 
 	 */
 	const providers = new Map<string, OAuthProvider<TEnv>>()
 
+	const favicon = faviconResponder(options.server.icons)
+
 	return {
 		fetch: (request, env, ctx) => {
 			const url = new URL(request.url)
@@ -370,6 +377,8 @@ export const createMcpWorker = <TEnv extends SignInSecrets, C, P extends A, A = 
 				url.protocol = 'https:'
 				return Promise.resolve(Response.redirect(url.toString(), 308))
 			}
+			// Answered here rather than by a provider: an icon is public and per-Worker, not per-origin.
+			if (favicon && url.pathname === '/favicon.ico') return Promise.resolve(favicon())
 			const { origin } = url
 			let provider = providers.get(origin)
 			if (provider === undefined) {
