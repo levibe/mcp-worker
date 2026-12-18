@@ -111,7 +111,10 @@ export interface ConsentServer {
 	website?: string
 	/** What the client will be able to do, one row per area. */
 	permissions?: ConsentPermission[]
-	/** One sentence on what it can't, under the rows. */
+	/**
+	 * One sentence on what it can't, under the rows. `{client}` in it becomes the client's name, or
+	 * "This app" for a client that gave none, so put it first: "{client} can't delete anything."
+	 */
 	limits?: string
 	/** One line under the buttons on what comes next, such as which sign-in follows. */
 	nextStep?: string
@@ -486,7 +489,7 @@ export const consentPage = (view: ConsentView): string => {
 		: `<div class="heading"><h1>Connect an app to ${server}</h1><p class="sub">This app didn't give its name.</p></div><div class="caution" role="note">${svg(ICON_ALERT, 18)}<span>Only continue if you just started connecting an app yourself. If someone sent you this link, close this window.</span></div>`
 
 	const body = permissions.length
-		? `<div class="perms${permissions.length > 8 ? ' long' : ''}" tabindex="0" role="region" aria-label="What ${who} can do"><h2>${who} can use your</h2><ul>${rows}</ul></div>${config.limits ? `<div class="limits"><span class="tile muted-tile">${svg(ICON_LOCK, 18)}</span><p>${sanitizeHtml(config.limits)}</p></div>` : ''}`
+		? `<div class="perms${permissions.length > 8 ? ' long' : ''}" tabindex="0" role="region" aria-label="What ${who} can do"><h2>${who} can use your</h2><ul>${rows}</ul></div>${config.limits ? `<div class="limits"><span class="tile muted-tile">${svg(ICON_LOCK, 18)}</span><p>${sanitizeHtml(config.limits).replaceAll('{client}', () => who)}</p></div>` : ''}`
 		: config.description
 			? `<p class="description">${sanitizeHtml(config.description)}</p>`
 			: ''
