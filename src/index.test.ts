@@ -24,6 +24,7 @@ import {
 	type SignInAdapter,
 	SignInExpired,
 } from './index'
+import { createSignInHandler } from './oauth/sign-in-handler'
 import { toolFactory } from './registry/tool-registry'
 
 // The factory calls `fetch` and `purgeExpiredData` on the providers it builds, so the mock's
@@ -47,6 +48,13 @@ vi.mock('@modelcontextprotocol/server', async (importOriginal) => {
 			return new actual.McpServer(...args)
 		}),
 	}
+})
+
+// A spy that still builds the real handler, so a test can read the consent page the factory
+// configured without driving a sign-in.
+vi.mock('./oauth/sign-in-handler', async (importOriginal) => {
+	const actual = await importOriginal<typeof import('./oauth/sign-in-handler')>()
+	return { ...actual, createSignInHandler: vi.fn(actual.createSignInHandler) }
 })
 
 type StubClient = { readonly kind: 'stub' }
@@ -88,6 +96,10 @@ const workerOptions = (over: Partial<StubOptions> = {}): StubOptions => ({
 const providerMock = vi.mocked(OAuthProvider)
 const handlerMock = vi.mocked(createMcpHandler)
 const serverMock = vi.mocked(McpServer)
+const signInHandlerMock = vi.mocked(createSignInHandler)
+
+/** The consent page the factory configured. */
+const approvalDialogGiven = () => signInHandlerMock.mock.calls[0][1].approvalDialog
 
 /**
  * The config object the factory handed the OAuth provider. The factory builds the sweep's
@@ -144,6 +156,7 @@ beforeEach(() => {
 	providerMock.prototype.purgeExpiredData = vi.fn()
 	handlerMock.mockClear()
 	serverMock.mockClear()
+	signInHandlerMock.mockClear()
 	servers = []
 	// The mock plays the one part of the real handler this file depends on: it invokes the
 	// server factory once per call, the way the real one builds a server per request.
@@ -356,6 +369,47 @@ describe('the provider config', () => {
 
 		const handler = providerConfig().defaultHandler as { fetch?: unknown }
 		expect(typeof handler.fetch).toBe('function')
+	})
+})
+
+describe("the consent page's identity", () => {
+	const icon = 'data:image/png;base64,AA=='
+
+	it("defaults to the server's title and icon", () => {
+		createMcpWorker(
+			workerOptions({
+				server: { name: 'widgets', title: 'Widgets', version: '1.0.0', icons: [{ src: icon }] },
+				approvalDialog: undefined,
+			}),
+		)
+
+		expect(approvalDialogGiven()).toEqual({ name: 'Widgets', logo: icon })
+	})
+
+	it('falls back to the server name, and to no logo, without a title or a showable icon', () => {
+		createMcpWorker(
+			workerOptions({
+				server: { name: 'widgets', version: '1.0.0', icons: [{ src: '/icon.png' }] },
+				approvalDialog: { limits: "It can't delete anything." },
+			}),
+		)
+
+		expect(approvalDialogGiven()).toEqual({
+			name: 'widgets',
+			logo: undefined,
+			limits: "It can't delete anything.",
+		})
+	})
+
+	it("keeps the deployment's own name and logo, an empty logo included", () => {
+		createMcpWorker(
+			workerOptions({
+				server: { name: 'widgets', title: 'Widgets', version: '1.0.0', icons: [{ src: icon }] },
+				approvalDialog: { name: 'Widget MCP', logo: '' },
+			}),
+		)
+
+		expect(approvalDialogGiven()).toEqual({ name: 'Widget MCP', logo: '' })
 	})
 })
 

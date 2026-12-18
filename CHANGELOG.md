@@ -9,6 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 ### Added
 
 - `server` accepts every MCP `Implementation` field, such as `title`, `websiteUrl` and `icons`, and the Worker serves `/favicon.ico` from a raster `data:` URL among the icons.
+- The consent page takes its name and logo from `server`'s `title` and `icons` unless `approvalDialog` sets them, so `approvalDialog` is optional.
 
 ## [0.9.0] - 2026-12-17
 
