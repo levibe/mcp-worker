@@ -58,6 +58,8 @@ export interface McpWorkerOptions<TEnv extends SignInSecrets, C, P extends A, A 
 	/**
 	 * Passed to `new McpServer(...)` — rebuilt per request, never hoisted, by construction — and
 	 * announced as `serverInfo`, so `title`, `websiteUrl` and `icons` reach clients that show them.
+	 * A raster `data:` URL among `icons` (PNG first, then the largest by `sizes`) is also served at
+	 * `/favicon.ico`.
 	 */
 	server: Implementation
 	toolCategories: Record<string, ToolDefinition<C>[]>
@@ -332,7 +334,10 @@ export const createMcpWorker = <TEnv extends SignInSecrets, C, P extends A, A = 
 		apiHandlers: { [route]: mcpHandler },
 		authorizeEndpoint: '/authorize',
 		clientRegistrationEndpoint: '/register',
-		defaultHandler: createSignInHandler(options.signIn, { approvalDialog: options.approvalDialog }),
+		defaultHandler: createSignInHandler(options.signIn, {
+			approvalDialog: options.approvalDialog,
+			icons: options.server.icons,
+		}),
 		clientRegistrationTTL: options.clientRegistrationTTL ?? 34_560_000,
 		refreshTokenTTL: options.refreshTokenTTL ?? 7_776_000,
 		...(options.accessTokenTTL !== undefined ? { accessTokenTTL: options.accessTokenTTL } : {}),

@@ -19,9 +19,9 @@ const env = {
 	OAUTH_KV: {} as KVNamespace,
 }
 
-const worker = (route?: string, accessTokenTTL?: number) =>
+const worker = (route?: string, accessTokenTTL?: number, icons?: { src: string }[]) =>
 	createMcpWorker({
-		server: { name: 'Widget Server', version: '1.0.0' },
+		server: { name: 'Widget Server', version: '1.0.0', icons },
 		toolCategories: {},
 		signIn: googleSignIn(),
 		createClient: () => ({}),
@@ -79,6 +79,25 @@ describe('the protected-resource metadata', () => {
 // so a bad lifetime fails the deploy rather than every request after it.
 it('refuses a lifetime the provider cannot store when the worker is built', () => {
 	expect(() => worker(undefined, 30)).toThrow()
+})
+
+describe('the favicon', () => {
+	it("serves the server's raster icon, which the provider leaves to the sign-in shell", async () => {
+		const response = await get(
+			worker(undefined, undefined, [{ src: `data:image/png;base64,${btoa('png')}` }]),
+			'https://one.example.com/favicon.ico',
+		)
+
+		expect(response.status).toBe(200)
+		expect(response.headers.get('Content-Type')).toBe('image/png')
+		await expect(response.text()).resolves.toBe('png')
+	})
+
+	it('answers 404 without one', async () => {
+		const response = await get(worker(), 'https://one.example.com/favicon.ico')
+
+		expect(response.status).toBe(404)
+	})
 })
 
 describe('plain http', () => {

@@ -10,6 +10,7 @@ import {
 	sealFlow,
 } from './flow-cookie'
 import type { ConsentServer } from './consent-page'
+import { type FaviconSource, faviconResponder } from './favicon'
 import type { FlowRecord } from './flow-cookie'
 import { NO_FRAMING_HEADERS } from './framing'
 import { isRecord } from './narrow'
@@ -269,6 +270,11 @@ export interface SignInHandlerOptions {
 	/** Shown on the approval dialog: the product identity and the page's look, the parts of
 	 *  consent that are the app's rather than the mechanism's. */
 	approvalDialog: ConsentServer
+	/**
+	 * The server's icons, as `serverInfo` announces them. A raster `data:` URL among them (PNG first,
+	 * then the largest by `sizes`) is served at `/favicon.ico`; without one that path stays a 404.
+	 */
+	icons?: readonly FaviconSource[]
 }
 
 /** Paths the OAuth provider answers before this handler ever sees a request. */
@@ -468,6 +474,8 @@ export const createSignInHandler = <TEnv extends SignInSecrets, P extends A, A>(
 		choiceValues.add(value)
 	}
 
+	const favicon = faviconResponder(options.icons)
+
 	const app = new Hono<{ Bindings: SignInBindings<TEnv> }>()
 
 	// Every response refuses framing, error pages included, not only the html pages that need it
@@ -476,6 +484,9 @@ export const createSignInHandler = <TEnv extends SignInSecrets, P extends A, A>(
 		await next()
 		for (const [name, value] of Object.entries(NO_FRAMING_HEADERS)) c.res.headers.set(name, value)
 	})
+
+	// Not behind the gate: an icon is public, and the gate decides who may sign in.
+	if (favicon) app.get('/favicon.ico', () => favicon())
 
 	/**
 	 * The adapter's gate. A gate that throws (say, reading a flag from KV during an outage) answers
