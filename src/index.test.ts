@@ -11,6 +11,7 @@ import OAuthProvider from '@cloudflare/workers-oauth-provider'
 import {
 	type CallToolResult,
 	InMemoryTransport,
+	type JSONRPCMessage,
 	LATEST_PROTOCOL_VERSION,
 	McpServer,
 } from '@modelcontextprotocol/server'
@@ -121,6 +122,17 @@ const fetchOnce = (route = '/mcp', props: unknown = grantProps) =>
 	providerConfig().apiHandlers[route].fetch(new Request(`http://localhost${route}`), env, {
 		props,
 	} as unknown as ExecutionContext)
+
+/** Sends one JSON-RPC request, in process, to the first server the factory built, and returns its answer. */
+const answerFromFirstServer = async (message: JSONRPCMessage) => {
+	const [client, transport] = InMemoryTransport.createLinkedPair()
+	const response = new Promise<unknown>((resolve) => {
+		client.onmessage = resolve
+	})
+	await servers[0].connect(transport)
+	await client.send(message)
+	return response
+}
 
 beforeEach(() => {
 	// restoreMocks in vitest.config.ts does not reach mocks created inside a vi.mock factory,
@@ -459,12 +471,7 @@ describe('the server and handler options', () => {
 		createMcpWorker(workerOptions({ server }))
 		await fetchOnce()
 
-		const [client, transport] = InMemoryTransport.createLinkedPair()
-		const response = new Promise<unknown>((resolve) => {
-			client.onmessage = resolve
-		})
-		await servers[0].connect(transport)
-		await client.send({
+		const response = await answerFromFirstServer({
 			jsonrpc: '2.0',
 			id: 1,
 			method: 'initialize',
@@ -475,7 +482,7 @@ describe('the server and handler options', () => {
 			},
 		})
 
-		expect(await response).toMatchObject({ result: { serverInfo: server } })
+		expect(response).toMatchObject({ result: { serverInfo: server } })
 	})
 
 	it("keeps a deployment's own limit and cacheHints", async () => {
@@ -550,18 +557,12 @@ describe('the server and handler options', () => {
 		const callTool = async (count: number, serverOptions?: StubOptions['serverOptions']) => {
 			createMcpWorker(workerOptions({ toolCategories: categories, serverOptions }))
 			await fetchOnce()
-			const [client, transport] = InMemoryTransport.createLinkedPair()
-			const response = new Promise<unknown>((resolve) => {
-				client.onmessage = resolve
-			})
-			await servers[0].connect(transport)
-			await client.send({
+			return (await answerFromFirstServer({
 				jsonrpc: '2.0',
 				id: 1,
 				method: 'tools/call',
 				params: { name: 'tag_widgets', arguments: { ids: Array(count).fill('w') } },
-			})
-			return (await response) as { result: CallToolResult }
+			})) as { result: CallToolResult }
 		}
 
 		beforeEach(() => tagWidgets.mockClear())

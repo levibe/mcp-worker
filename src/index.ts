@@ -5,6 +5,7 @@ import OAuthProvider, {
 } from '@cloudflare/workers-oauth-provider'
 import { type Implementation, McpServer, type McpServerOptions } from '@modelcontextprotocol/server'
 import { createMcpHandler, type CreateMcpHandlerOptions } from 'agents/mcp/server'
+import { faviconResponder } from './favicon'
 import type { ConsentServer } from './oauth/consent-page'
 import {
 	createSignInHandler,
@@ -333,10 +334,7 @@ export const createMcpWorker = <TEnv extends SignInSecrets, C, P extends A, A = 
 		apiHandlers: { [route]: mcpHandler },
 		authorizeEndpoint: '/authorize',
 		clientRegistrationEndpoint: '/register',
-		defaultHandler: createSignInHandler(options.signIn, {
-			approvalDialog: options.approvalDialog,
-			icons: options.server.icons,
-		}),
+		defaultHandler: createSignInHandler(options.signIn, { approvalDialog: options.approvalDialog }),
 		clientRegistrationTTL: options.clientRegistrationTTL ?? 34_560_000,
 		refreshTokenTTL: options.refreshTokenTTL ?? 7_776_000,
 		...(options.accessTokenTTL !== undefined ? { accessTokenTTL: options.accessTokenTTL } : {}),
@@ -367,6 +365,8 @@ export const createMcpWorker = <TEnv extends SignInSecrets, C, P extends A, A = 
 	 */
 	const providers = new Map<string, OAuthProvider<TEnv>>()
 
+	const favicon = faviconResponder(options.server.icons)
+
 	return {
 		fetch: (request, env, ctx) => {
 			const url = new URL(request.url)
@@ -377,6 +377,8 @@ export const createMcpWorker = <TEnv extends SignInSecrets, C, P extends A, A = 
 				url.protocol = 'https:'
 				return Promise.resolve(Response.redirect(url.toString(), 308))
 			}
+			// Answered here rather than by a provider: an icon is public and per-Worker, not per-origin.
+			if (favicon && url.pathname === '/favicon.ico') return Promise.resolve(favicon())
 			const { origin } = url
 			let provider = providers.get(origin)
 			if (provider === undefined) {

@@ -1,12 +1,5 @@
-/**
- * An icon as MCP's `Implementation.icons` carries one, narrowed to what the favicon reads. Kept
- * structural so this subpath needs nothing from the MCP SDK; an SDK `Icon` fits it.
- */
-export interface FaviconSource {
-	src: string
-	sizes?: string[]
-	theme?: 'light' | 'dark'
-}
+import type { Icon } from '@modelcontextprotocol/server'
+import { decodeBase64Bytes } from './oauth/base64'
 
 /** What a favicon may be. PNG ranks first, as the one every browser and scraper reads; the rest tie. */
 const RASTER_TYPES = ['image/png', 'image/webp', 'image/jpeg']
@@ -15,8 +8,8 @@ const RASTER_TYPES = ['image/png', 'image/webp', 'image/jpeg']
 const DATA_URL = /^data:([^;,]+)((?:;[^;,]*)*),/i
 
 /**
- * Base64 that `atob` is certain to accept, padded or not, checked here so a malformed icon is
- * passed over for the next one rather than failing the first request that decodes it.
+ * Base64 that `atob` is certain to accept, padded or not, checked when picking so a malformed icon
+ * is passed over for the next one rather than failing the first request that decodes it.
  */
 const BASE64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}(?:==)?|[A-Za-z0-9+/]{3}=?)?$/
 
@@ -38,7 +31,7 @@ const largestEdge = (sizes: string[] | undefined) =>
  * module load pays only for the pick.
  */
 export const faviconResponder = (
-	icons: readonly FaviconSource[] | undefined,
+	icons: readonly Icon[] | undefined,
 ): (() => Response) | undefined => {
 	const candidates = (icons ?? []).flatMap((icon) => {
 		const match = DATA_URL.exec(icon.src)
@@ -47,19 +40,23 @@ export const faviconResponder = (
 		const rank = RASTER_TYPES.indexOf(mimeType)
 		const payload = icon.src.slice(match[0].length)
 		const base64 = match[2].toLowerCase().split(';').includes('base64')
-		if (rank === -1 || !base64 || !payload || !BASE64.test(payload)) return []
+		if (rank === -1 || !base64 || !payload) return []
 		const light = icon.theme !== 'dark'
 		return [{ mimeType, payload, png: rank === 0, light, edge: largestEdge(icon.sizes) }]
 	})
-	// Stable, so equal candidates keep the order the server listed them in.
-	const [chosen] = candidates.sort(
-		(a, b) => Number(b.png) - Number(a.png) || Number(b.light) - Number(a.light) || b.edge - a.edge,
-	)
+	// Stable, so equal candidates keep the order the server listed them in. Validated in that
+	// order, so only the payloads up to the first good one are scanned.
+	const chosen = candidates
+		.sort(
+			(a, b) =>
+				Number(b.png) - Number(a.png) || Number(b.light) - Number(a.light) || b.edge - a.edge,
+		)
+		.find((candidate) => BASE64.test(candidate.payload))
 	if (!chosen) return undefined
 
 	let bytes: Uint8Array | undefined
 	return () => {
-		bytes ??= Uint8Array.from(atob(chosen.payload), (char) => char.charCodeAt(0))
+		bytes ??= decodeBase64Bytes(chosen.payload)
 		// A week rather than immutable: the URL is fixed, so a new icon reaches a browser only once
 		// its copy expires.
 		return new Response(bytes, {

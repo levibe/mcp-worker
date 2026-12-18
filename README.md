@@ -107,7 +107,7 @@ server: {
 },
 ```
 
-The Worker also serves `/favicon.ico` from those icons: a PNG, WebP or JPEG given as a base64 `data:` URL (PNG first, then one not marked `theme: 'dark'`, then the largest by `sizes`), cached for a week. Remote URLs are never fetched, so with no raster data URL (none, only SVG, only links) `/favicon.ico` stays a 404. List a PNG data URL beside an SVG to get both.
+The Worker also serves `/favicon.ico` from those icons: a PNG, WebP or JPEG given as a base64 `data:` URL (PNG first, then one not marked `theme: 'dark'`, then the largest by `sizes`), cached for a week. Remote URLs are never fetched, so with no raster data URL (none, only SVG, only links) `/favicon.ico` stays a 404. List a PNG data URL beside an SVG to get both. Keep a data-URL icon small, 64 pixels or so: `serverInfo` carries every icon in full on each `initialize`.
 
 ## Tool annotations
 

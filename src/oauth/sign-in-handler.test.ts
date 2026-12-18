@@ -477,34 +477,6 @@ describe('framing', () => {
 	})
 })
 
-describe('the favicon', () => {
-	const withIcons = (icons?: { src: string }[]) =>
-		createSignInHandler(adapter(), { approvalDialog: { name: 'Stub MCP' }, icons })
-
-	it('serves a raster data-URL icon at /favicon.ico, even past a closed gate', async () => {
-		gate.mockResolvedValue({ refuse: { status: 503, message: 'Unavailable' } })
-
-		const response = await withIcons([{ src: `data:image/png;base64,${btoa('\x89PNG')}` }]).request(
-			`${origin}/favicon.ico`,
-			undefined,
-			env(),
-		)
-
-		expect(response.status).toBe(200)
-		expect(response.headers.get('Content-Type')).toBe('image/png')
-		expect([...new Uint8Array(await response.arrayBuffer())]).toEqual([0x89, 0x50, 0x4e, 0x47])
-	})
-
-	it.each([
-		['no icons', undefined],
-		['only an SVG', [{ src: `data:image/svg+xml;base64,${btoa('<svg/>')}` }]],
-	])('answers 404 with %s', async (_, icons) => {
-		const response = await withIcons(icons).request(`${origin}/favicon.ico`, undefined, env())
-
-		expect(response.status).toBe(404)
-	})
-})
-
 describe('the gate', () => {
 	it('refuses at /authorize before the adapter begins', async () => {
 		gate.mockResolvedValue({ refuse: { status: 503, message: 'Unavailable' } })

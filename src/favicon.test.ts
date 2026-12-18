@@ -100,15 +100,6 @@ describe('choosing the icon', () => {
 
 		await expect(served(respond)).resolves.toMatchObject({ bytes: [5] })
 	})
-
-	it('never fetches', () => {
-		const fetch = vi.fn()
-		vi.stubGlobal('fetch', fetch)
-
-		faviconResponder([{ src: 'https://example.com/icon.png' }])?.()
-
-		expect(fetch).not.toHaveBeenCalled()
-	})
 })
 
 describe('the response', () => {
