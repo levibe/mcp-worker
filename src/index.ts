@@ -3,7 +3,7 @@ import OAuthProvider, {
 	type PurgeOptions,
 	type PurgeResult,
 } from '@cloudflare/workers-oauth-provider'
-import { McpServer, type McpServerOptions } from '@modelcontextprotocol/server'
+import { type Implementation, McpServer, type McpServerOptions } from '@modelcontextprotocol/server'
 import { createMcpHandler, type CreateMcpHandlerOptions } from 'agents/mcp/server'
 import type { ConsentServer } from './oauth/consent-page'
 import {
@@ -55,8 +55,11 @@ export { KNOWN_CLIENTS } from './oauth/client-icons'
 export type { KnownClient } from './oauth/client-icons'
 
 export interface McpWorkerOptions<TEnv extends SignInSecrets, C, P extends A, A = P> {
-	/** Passed to `new McpServer(...)` — rebuilt per request, never hoisted, by construction. */
-	server: { name: string; version: string; description?: string }
+	/**
+	 * Passed to `new McpServer(...)` — rebuilt per request, never hoisted, by construction — and
+	 * announced as `serverInfo`, so `title`, `websiteUrl` and `icons` reach clients that show them.
+	 */
+	server: Implementation
 	toolCategories: Record<string, ToolDefinition<C>[]>
 	/**
 	 * How users sign in, e.g. `googleSignIn({ requireAllowedEmails: true })`. Required rather

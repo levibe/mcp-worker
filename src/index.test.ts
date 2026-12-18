@@ -8,7 +8,12 @@
 
 import { beforeEach, describe, expect, expectTypeOf, it, vi } from 'vitest'
 import OAuthProvider from '@cloudflare/workers-oauth-provider'
-import { type CallToolResult, InMemoryTransport, McpServer } from '@modelcontextprotocol/server'
+import {
+	type CallToolResult,
+	InMemoryTransport,
+	LATEST_PROTOCOL_VERSION,
+	McpServer,
+} from '@modelcontextprotocol/server'
 import { createMcpHandler } from 'agents/mcp/server'
 import { z } from 'zod'
 import {
@@ -440,6 +445,37 @@ describe('the server and handler options', () => {
 			maxToolInputElements: 10_000,
 			cacheHints: { 'tools/list': { ttlMs: 300_000, cacheScope: 'private' } },
 		})
+	})
+
+	it("announces the server's full metadata as serverInfo", async () => {
+		const server = {
+			name: 'widget-server',
+			title: 'Widget Server',
+			version: '1.0.0',
+			description: 'Widgets, listed.',
+			websiteUrl: 'https://widgets.example.com',
+			icons: [{ src: 'data:image/png;base64,AA==', mimeType: 'image/png', sizes: ['48x48'] }],
+		}
+		createMcpWorker(workerOptions({ server }))
+		await fetchOnce()
+
+		const [client, transport] = InMemoryTransport.createLinkedPair()
+		const response = new Promise<unknown>((resolve) => {
+			client.onmessage = resolve
+		})
+		await servers[0].connect(transport)
+		await client.send({
+			jsonrpc: '2.0',
+			id: 1,
+			method: 'initialize',
+			params: {
+				protocolVersion: LATEST_PROTOCOL_VERSION,
+				capabilities: {},
+				clientInfo: { name: 'test-client', version: '1.0.0' },
+			},
+		})
+
+		expect(await response).toMatchObject({ result: { serverInfo: server } })
 	})
 
 	it("keeps a deployment's own limit and cacheHints", async () => {
