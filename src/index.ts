@@ -5,7 +5,7 @@ import OAuthProvider, {
 } from '@cloudflare/workers-oauth-provider'
 import { type Implementation, McpServer, type McpServerOptions } from '@modelcontextprotocol/server'
 import { createMcpHandler, type CreateMcpHandlerOptions } from 'agents/mcp/server'
-import { faviconResponder } from './favicon'
+import { consentLogo, faviconResponder } from './server-icons'
 import type { ConsentServer } from './oauth/consent-page'
 import {
 	createSignInHandler,
@@ -59,7 +59,8 @@ export interface McpWorkerOptions<TEnv extends SignInSecrets, C, P extends A, A 
 	/**
 	 * Passed to `new McpServer(...)` — rebuilt per request, never hoisted, by construction — and
 	 * announced as `serverInfo`, so `title`, `websiteUrl` and `icons` reach clients that show them.
-	 * A raster `data:` URL among `icons` is also served at `/favicon.ico`; the README says which.
+	 * A raster `data:` URL among `icons` is also served at `/favicon.ico`, and the consent page
+	 * shows its name and logo from here unless `approvalDialog` sets its own; the README says which.
 	 */
 	server: Implementation
 	toolCategories: Record<string, ToolDefinition<C>[]>
@@ -81,11 +82,13 @@ export interface McpWorkerOptions<TEnv extends SignInSecrets, C, P extends A, A 
 	/** Where the raw ceilings config lives, e.g. `(env) => env.TOOL_CEILINGS`. */
 	ceilingsFrom: (env: TEnv) => unknown
 	/**
-	 * The approval dialog's product identity, and optionally what it lists and how it looks; see
-	 * `ConsentServer`. Top-level rather than on the adapter because consent is the shell's: every
-	 * adapter shows the same dialog before its own sign-in begins.
+	 * What the approval dialog lists and how it looks; see `ConsentServer`. Its `name` defaults to
+	 * `server.title ?? server.name` and its `logo` to one of `server.icons`, so a deployment states
+	 * its identity once (a remote icon is then loaded by the page, as a remote `logo` would be); set
+	 * either here to show something else, or `logo: ''` for the name's initial. Top-level rather than on the adapter because consent is the shell's: every adapter
+	 * shows the same dialog before its own sign-in begins.
 	 */
-	approvalDialog: ConsentServer
+	approvalDialog?: Omit<ConsentServer, 'name'> & { name?: string }
 	/**
 	 * Ninety days unless the deployment says otherwise. How long a refresh token lives is a
 	 * risk-posture decision — the token is the only revocation there is for a server whose
@@ -334,7 +337,13 @@ export const createMcpWorker = <TEnv extends SignInSecrets, C, P extends A, A = 
 		apiHandlers: { [route]: mcpHandler },
 		authorizeEndpoint: '/authorize',
 		clientRegistrationEndpoint: '/register',
-		defaultHandler: createSignInHandler(options.signIn, { approvalDialog: options.approvalDialog }),
+		defaultHandler: createSignInHandler(options.signIn, {
+			approvalDialog: {
+				...options.approvalDialog,
+				name: options.approvalDialog?.name ?? options.server.title ?? options.server.name,
+				logo: options.approvalDialog?.logo ?? consentLogo(options.server.icons),
+			},
+		}),
 		clientRegistrationTTL: options.clientRegistrationTTL ?? 34_560_000,
 		refreshTokenTTL: options.refreshTokenTTL ?? 7_776_000,
 		...(options.accessTokenTTL !== undefined ? { accessTokenTTL: options.accessTokenTTL } : {}),

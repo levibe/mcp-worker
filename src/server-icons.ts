@@ -1,5 +1,11 @@
+/**
+ * The two places a server's `icons` show besides `serverInfo`: `/favicon.ico` and the consent
+ * page's logo. Each takes what it can show, and both then rank the same way.
+ */
+
 import type { Icon } from '@modelcontextprotocol/server'
 import { decodeBase64Bytes } from './oauth/base64'
+import { imageUrl } from './oauth/consent-page'
 
 /** What a favicon may be. PNG ranks first, as the one every browser and scraper reads; the rest tie. */
 const RASTER_TYPES = ['image/png', 'image/webp', 'image/jpeg']
@@ -24,8 +30,23 @@ const largestEdge = (sizes: string[] | undefined) =>
 	)
 
 /**
- * Answers `/favicon.ico` from a raster `data:` URL among `icons`: PNG first, then one not drawn
- * for a dark background (a browser's tab strip is usually light), then the largest by `sizes`.
+ * Better first: one not drawn for a dark background (a browser's tab strip and a page's default
+ * scheme are usually light), then the largest by `sizes`. Used with a stable sort, so equals keep
+ * the order the server listed them in.
+ */
+const preferred = (a: Icon, b: Icon) =>
+	Number(b.theme !== 'dark') - Number(a.theme !== 'dark') ||
+	largestEdge(b.sizes) - largestEdge(a.sizes)
+
+/**
+ * The consent page's logo when `approvalDialog` sets none: the preferred icon among those the
+ * page can show, which are raster and SVG `data:` URLs and http(s) URLs.
+ */
+export const consentLogo = (icons: readonly Icon[] | undefined): string | undefined =>
+	(icons ?? []).filter((icon) => imageUrl(icon.src)).sort(preferred)[0]?.src
+
+/**
+ * Answers `/favicon.ico` from a raster `data:` URL among `icons`: PNG first, then as `preferred`.
  * Returns undefined when there is none: no icons, only SVG, or only remote URLs, which are never
  * fetched. The bytes are decoded on the first request and kept for the isolate, so a consumer's
  * module load pays only for the pick.
@@ -41,16 +62,11 @@ export const faviconResponder = (
 		const payload = icon.src.slice(match[0].length)
 		const base64 = match[2].toLowerCase().split(';').includes('base64')
 		if (rank === -1 || !base64 || !payload) return []
-		const light = icon.theme !== 'dark'
-		return [{ mimeType, payload, png: rank === 0, light, edge: largestEdge(icon.sizes) }]
+		return [{ icon, mimeType, payload, png: rank === 0 }]
 	})
-	// Stable, so equal candidates keep the order the server listed them in. Validated in that
-	// order, so only the payloads up to the first good one are scanned.
+	// Validated in ranked order, so only the payloads up to the first good one are scanned.
 	const chosen = candidates
-		.sort(
-			(a, b) =>
-				Number(b.png) - Number(a.png) || Number(b.light) - Number(a.light) || b.edge - a.edge,
-		)
+		.sort((a, b) => Number(b.png) - Number(a.png) || preferred(a.icon, b.icon))
 		.find((candidate) => BASE64.test(candidate.payload))
 	if (!chosen) return undefined
 

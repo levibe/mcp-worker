@@ -356,7 +356,7 @@ const svg = (inner: string, size: number) =>
  * inline its logo, and anything else through `sanitizeUrl`, which admits only http(s). An SVG in
  * an `<img>` runs no script, so the data URL needs escaping for the attribute and nothing more.
  */
-const imageUrl = (url: string) =>
+export const imageUrl = (url: string) =>
 	/^data:image\/(?:png|jpeg|gif|webp|avif|svg\+xml)[;,]/i.test(url)
 		? sanitizeHtml(url)
 		: sanitizeUrl(url)

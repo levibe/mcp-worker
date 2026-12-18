@@ -77,12 +77,11 @@ import { MyClient } from './my-client'
 import { toolCategories } from './tools'
 
 export default createMcpWorker({
-	server: { name: 'My API Server', version: '1.0.0' },
+	server: { name: 'my-api', title: 'My API', version: '1.0.0' },
 	toolCategories,
 	signIn: googleSignIn({ requireAllowedEmails: true }),
 	createClient: (env: Env, props) => new MyClient(env, props),
 	ceilingsFrom: (env) => env.TOOL_CEILINGS,
-	approvalDialog: { name: 'My MCP' },
 })
 ```
 
@@ -92,9 +91,9 @@ The factory owns two invariants that fail silently under local testing and loudl
 
 Defaults a deployment can override, each documented on `McpWorkerOptions`: `route` (`/mcp`; the OAuth resource is the request's origin followed by this path, so changing it on a live deployment signs every user out, and Claude's hosted connector needs a path rather than a bare root; the doc comment on `route` explains why), `refreshTokenTTL` (90 days; a risk-posture decision, so state your own number when your deployment has its own argument), `clientRegistrationTTL` (400 days), `accessTokenTTL` (the OAuth provider library's default of one hour; when `refresh` hands tools an upstream access token, return a per-exchange `accessTokenTTL` from `refresh` instead, as "Refresh" below describes), `cacheHints` (five minutes on `tools/list`), and `allowedOriginHostnames` (widen browser origins one hostname at a time, never with a wildcard). `googleSignIn` takes `requireAllowedEmails` (off; when true, a blank or unset `ALLOWED_EMAILS` refuses every sign-in instead of admitting anyone; state it on a deployment whose tools are not for strangers).
 
-## Server metadata and the favicon
+## Server metadata
 
-`server` is MCP's `Implementation`, announced to clients as `serverInfo`, so clients that show a server's name and icon can use `title`, `websiteUrl` and `icons`:
+`server` is MCP's `Implementation`, announced to clients as `serverInfo`, so clients that show a server's name and icon can use `title`, `websiteUrl` and `icons`. The Worker's favicon and consent page take their identity from it too:
 
 ```ts
 server: {
@@ -108,6 +107,8 @@ server: {
 ```
 
 The Worker also serves `/favicon.ico` from those icons: a PNG, WebP or JPEG given as a base64 `data:` URL (PNG first, then one not marked `theme: 'dark'`, then the largest by `sizes`), cached for a week. Remote URLs are never fetched, so with no raster data URL (none, only SVG, only links) `/favicon.ico` stays a 404. List a PNG data URL beside an SVG to get both. Keep a data-URL icon small, 64 pixels or so: `serverInfo` carries every icon in full on each `initialize`.
+
+The consent page shows `title` (or `name`, without one) and a logo from `icons`: a raster or SVG `data:` URL or an http(s) URL, one not marked `theme: 'dark'` first, then the largest by `sizes`. A remote icon makes the page load it from its host, as a remote `logo` would; list a data-URL icon to keep the page self-contained. `approvalDialog.name` and `approvalDialog.logo` override them; `logo: ''` shows the name's initial instead.
 
 ## Tool annotations
 
@@ -135,7 +136,7 @@ The level wins where the two disagree. `readOnlyHint` isn't accepted on a defini
 
 ## The consent page
 
-Before sign-in, `/authorize` shows a consent page: the client and your server side by side, what the client will be able to do, Continue and Cancel, and where the user goes back to. `approvalDialog` configures it. With only a `name` it renders in neutral greys:
+Before sign-in, `/authorize` shows a consent page: the client and your server side by side, what the client will be able to do, Continue and Cancel, and where the user goes back to. `approvalDialog` configures it. Without it the page shows the server's title and logo, as "Server metadata" above describes, in neutral greys:
 
 ```ts
 approvalDialog: {

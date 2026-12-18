@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { faviconResponder } from './favicon'
+import { consentLogo, faviconResponder } from './server-icons'
 
 /** A data URL whose decoded bytes are `bytes`, so a test can tell which icon was served. */
 const dataUrl = (type: string, ...bytes: number[]) =>
@@ -121,5 +121,33 @@ describe('the response', () => {
 		expect(atob).toHaveBeenCalledOnce()
 		await expect(first.arrayBuffer()).resolves.toEqual(new Uint8Array([1, 2]).buffer)
 		await expect(second.arrayBuffer()).resolves.toEqual(new Uint8Array([1, 2]).buffer)
+	})
+})
+
+describe('the consent logo', () => {
+	it('takes one not drawn for a dark background, then the largest', () => {
+		expect(
+			consentLogo([
+				{ src: 'https://example.com/dark.png', sizes: ['512x512'], theme: 'dark' },
+				{ src: 'https://example.com/small.png', sizes: ['32x32'] },
+				{ src: 'https://example.com/large.png', sizes: ['128x128'], theme: 'light' },
+			]),
+		).toBe('https://example.com/large.png')
+	})
+
+	it('takes what the page can show, SVG and remote URLs included, and passes over the rest', () => {
+		expect(consentLogo([{ src: '/icon.png' }, { src: 'data:image/svg+xml,<svg/>' }])).toBe(
+			'data:image/svg+xml,<svg/>',
+		)
+		expect(
+			consentLogo([{ src: 'javascript:alert(1)' }, { src: 'https://example.com/i.png' }]),
+		).toBe('https://example.com/i.png')
+	})
+
+	it.each([
+		['no icons', undefined],
+		['nothing showable', [{ src: '/icon.png' }, { src: 'data:text/html,<p>' }]],
+	])('is undefined with %s', (_, icons) => {
+		expect(consentLogo(icons)).toBeUndefined()
 	})
 })
