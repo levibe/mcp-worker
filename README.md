@@ -102,7 +102,8 @@ server: {
 	title: 'My API',
 	version: '1.0.0',
 	websiteUrl: 'https://example.com',
-	icons: [{ src: 'data:image/png;base64,…', mimeType: 'image/png', sizes: ['128x128'] }],
+	// The PNG's bytes, base64-encoded, go after the comma.
+	icons: [{ src: `data:image/png;base64,${ICON_BASE64}`, mimeType: 'image/png', sizes: ['128x128'] }],
 },
 ```
 
