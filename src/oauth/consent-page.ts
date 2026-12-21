@@ -104,6 +104,11 @@ export interface ConsentServer {
 	 * from elsewhere. Anything else is dropped and the name's initial shows instead.
 	 */
 	logo?: string
+	/**
+	 * The server's website, an absolute http(s) URL; anything else is dropped. The logo beside the
+	 * heading and the brand in the footer link to it, in a new tab.
+	 */
+	website?: string
 	/** What the client will be able to do, one row per area. */
 	permissions?: ConsentPermission[]
 	/** One sentence on what it can't, under the rows. */
@@ -118,7 +123,10 @@ export interface ConsentServer {
 	 * client included, because the choice is made here.
 	 */
 	choices?: ConsentChoice[]
-	/** Footer links, such as Privacy and Terms. The footer shows only when there are some. */
+	/**
+	 * Footer links, such as Privacy and Terms, each opened in a new tab. The footer shows only when
+	 * there are some.
+	 */
 	links?: { label: string; href: string }[]
 	theme?: ConsentTheme
 	/**
@@ -420,6 +428,12 @@ const inlineJson = (value: unknown) => JSON.stringify(value).replaceAll('<', '\\
 const infoTip = (id: string, about: string, detail: string, tag: 'div' | 'span' = 'div') =>
 	`<button type="button" class="info" popovertarget="${id}" aria-label="More about ${sanitizeHtml(about)}" style="anchor-name:--${id}">${svg(ICON_INFO, 18)}</button><${tag} class="tip" id="${id}" popover style="position-anchor:--${id}">${sanitizeHtml(detail)}</${tag}>`
 
+/**
+ * On every link, so following one doesn't lose the sign-in. `noreferrer`, because this page's URL
+ * carries the authorization request.
+ */
+const NEW_TAB = 'target="_blank" rel="noopener noreferrer"'
+
 export const consentPage = (view: ConsentView): string => {
 	const { server: config } = view
 	const server = sanitizeHtml(config.name)
@@ -455,9 +469,17 @@ export const consentPage = (view: ConsentView): string => {
 			? `<span class="client-tile initial">${initial(clientName)}</span>`
 			: `<span class="client-tile">${svg(ICON_APP, 24)}</span>`
 	const logoUrl = config.logo ? imageUrl(config.logo) : ''
-	const serverTile = logoUrl
+	const website = config.website ? sanitizeUrl(config.website) : ''
+	const websiteLink = (className: string, content: string) =>
+		`<a class="${className}" href="${website}" ${NEW_TAB} aria-label="${server} website (opens in a new tab)">${content}</a>`
+	const serverLogo = logoUrl
 		? `<img class="server-logo" src="${logoUrl}" alt="${server}">`
 		: `<span class="client-tile initial">${initial(config.name)}</span>`
+	const serverTile = website ? websiteLink('logo-link', serverLogo) : serverLogo
+	const brandContent = `${config.brandMark ?? ''}${server}`
+	const brand = website
+		? websiteLink('brand', brandContent)
+		: `<span class="brand">${brandContent}</span>`
 
 	const heading = client
 		? `<h1>Connect ${client} to ${server}</h1>`
@@ -470,7 +492,10 @@ export const consentPage = (view: ConsentView): string => {
 			: ''
 
 	const links = (config.links ?? [])
-		.map((link) => `<a href="${sanitizeHtml(link.href)}">${sanitizeHtml(link.label)}</a>`)
+		.map(
+			(link) =>
+				`<a href="${sanitizeHtml(link.href)}" ${NEW_TAB} aria-label="${sanitizeHtml(link.label)} (opens in a new tab)">${sanitizeHtml(link.label)}</a>`,
+		)
 		.join('')
 
 	const deny = (quiet: boolean) =>
@@ -524,6 +549,7 @@ main{box-sizing:border-box;width:100%;max-width:var(--spacing-12a);margin:0 auto
 .client-tile{display:flex;align-items:center;justify-content:center;background:var(--surface);box-shadow:0 0 0 1px var(--border);color:var(--muted)}
 .client-tile.initial{font-size:26px;font-weight:600}
 .server-logo{object-fit:contain;border-radius:50%}
+.logo-link{flex:none;display:flex;border-radius:50%}.logo-link:hover{text-decoration:none}.logo-link:has(.initial){border-radius:var(--radius-app)}
 .client-icon{object-fit:cover;display:block;background:none;box-shadow:0 0 0 1px light-dark(var(--border),transparent)}
 h1{margin:0;font-size:30px;line-height:1.2;font-weight:700;letter-spacing:-.02em;text-align:center;text-wrap:balance}
 .heading{display:flex;flex-direction:column;gap:var(--spacing-3);text-align:center}.sub{margin:0;color:var(--muted)}
@@ -569,7 +595,7 @@ h1{margin:0;font-size:30px;line-height:1.2;font-weight:700;letter-spacing:-.02em
 .return{margin:0;display:flex;align-items:flex-start;justify-content:center;gap:var(--spacing-4);font-size:14px;color:var(--muted);text-align:center}
 .return svg{flex:none;margin-top:calc((1lh - 16px) / 2);color:var(--link)}.return strong{color:var(--text)}
 footer{margin-top:auto;padding:var(--spacing-9) var(--spacing-5a) var(--spacing-6);display:flex;justify-content:center;align-items:center;gap:var(--spacing-5);font-size:13px;color:var(--faint)}
-footer a{color:var(--muted);font-weight:500}footer a:hover{color:var(--text)}
+footer a:not(.brand){color:var(--muted);font-weight:500}footer a:hover{color:var(--text)}
 .brand{display:inline-flex;align-items:center;gap:var(--spacing-4);margin-right:var(--spacing-4);font-size:15px;font-weight:700;letter-spacing:-.01em;color:var(--text)}.brand svg{width:22px;height:22px;flex:none}
 a{color:var(--link);font-weight:600;text-decoration:none}a:hover{text-decoration:underline}
 :focus-visible{outline:2px solid var(--text);outline-offset:2px}
@@ -592,7 +618,7 @@ ${hasChoices ? nextStep : ''}
 </form>
 ${destination ? `<p class="return">${svg(ICON_SHIELD, 16)}<span>When you're done, you'll go back to <strong>${sanitizeHtml(destination)}</strong></span></p>` : ''}
 </main>
-${links ? `<footer><span class="brand">${config.brandMark ?? ''}${server}</span>${links}</footer>` : ''}
+${links ? `<footer>${brand}${links}</footer>` : ''}
 ${history}
 ${PAGE_SCRIPT}
 ${config.decoration ?? ''}

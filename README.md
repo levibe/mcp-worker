@@ -110,6 +110,8 @@ The Worker also serves `/favicon.ico` from those icons: a PNG, WebP or JPEG give
 
 The consent page shows `title` (or `name`, without one) and a logo from `icons`: a raster or SVG `data:` URL or an http(s) URL, one not marked `theme: 'dark'` first, then the largest by `sizes`. A remote icon makes the page load it from its host, as a remote `logo` would; list a data-URL icon to keep the page self-contained. `approvalDialog.name` and `approvalDialog.logo` override them; `logo: ''` shows the name's initial instead.
 
+With a `websiteUrl`, the logo and the footer's brand link to it in a new tab. `approvalDialog.website` overrides it; `website: ''` leaves them unlinked.
+
 ## Tool annotations
 
 Every registered tool carries MCP annotations, the hints a client reads when deciding whether to ask the user before a call. Registration derives the ones a tool's level settles:

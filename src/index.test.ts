@@ -401,6 +401,21 @@ describe("the consent page's identity", () => {
 		})
 	})
 
+	it.each([
+		['the server websiteUrl', undefined, 'https://widgets.example.com'],
+		["the deployment's own", 'https://example.com', 'https://example.com'],
+		['none, when the deployment empties it', '', ''],
+	])('links to %s', (_label, website, expected) => {
+		createMcpWorker(
+			workerOptions({
+				server: { name: 'widgets', version: '1.0.0', websiteUrl: 'https://widgets.example.com' },
+				approvalDialog: { website },
+			}),
+		)
+
+		expect(approvalDialogGiven()).toMatchObject({ website: expected })
+	})
+
 	it("keeps the deployment's own name and logo, an empty logo included", () => {
 		createMcpWorker(
 			workerOptions({
