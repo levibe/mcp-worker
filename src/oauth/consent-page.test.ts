@@ -353,6 +353,32 @@ describe('consent page theme and chrome', () => {
 		expect(html).toContain('<a href="https://example.com/privacy?a=1&amp;b=2">Privacy</a>')
 	})
 
+	it('links the logo and the brand to the website in a new tab, without sending a referrer', async () => {
+		const html = await render({
+			server: {
+				logo: 'https://example.com/logo.png',
+				website: 'https://example.com/?a=1&b=2',
+				links: [{ label: 'Help', href: '/help' }],
+			},
+		})
+		const link = (className: string) =>
+			`<a class="${className}" href="https://example.com/?a=1&amp;b=2" target="_blank" rel="noopener noreferrer" aria-label="Widget website (opens in a new tab)">`
+
+		expect(html).toContain(`${link('logo-link')}<img class="server-logo"`)
+		expect(html).toContain(`${link('brand')}Widget</a>`)
+	})
+
+	it.each([
+		['no website', undefined],
+		['an empty website', ''],
+		['a javascript: website', 'javascript:alert(1)'],
+	])('leaves the logo and the brand unlinked with %s', async (_label, website) => {
+		const html = await render({ server: { website, links: [{ label: 'Help', href: '/help' }] } })
+
+		expect(html).not.toContain('target="_blank"')
+		expect(html).toContain('<span class="brand">Widget</span>')
+	})
+
 	it('puts the decoration at the end of the body and the next step under the buttons', async () => {
 		const html = await render({
 			server: { decoration: '<canvas id="hills"></canvas>', nextStep: "Next, you'll sign in." },
