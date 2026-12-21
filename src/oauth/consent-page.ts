@@ -106,7 +106,7 @@ export interface ConsentServer {
 	logo?: string
 	/**
 	 * The server's website, an absolute http(s) URL; anything else is dropped. The logo beside the
-	 * heading and the brand in the footer link to it, in a new tab so a sign-in isn't lost.
+	 * heading and the brand in the footer link to it, in a new tab.
 	 */
 	website?: string
 	/** What the client will be able to do, one row per area. */
@@ -123,7 +123,10 @@ export interface ConsentServer {
 	 * client included, because the choice is made here.
 	 */
 	choices?: ConsentChoice[]
-	/** Footer links, such as Privacy and Terms. The footer shows only when there are some. */
+	/**
+	 * Footer links, such as Privacy and Terms, each opened in a new tab. The footer shows only when
+	 * there are some.
+	 */
 	links?: { label: string; href: string }[]
 	theme?: ConsentTheme
 	/**
@@ -425,6 +428,12 @@ const inlineJson = (value: unknown) => JSON.stringify(value).replaceAll('<', '\\
 const infoTip = (id: string, about: string, detail: string, tag: 'div' | 'span' = 'div') =>
 	`<button type="button" class="info" popovertarget="${id}" aria-label="More about ${sanitizeHtml(about)}" style="anchor-name:--${id}">${svg(ICON_INFO, 18)}</button><${tag} class="tip" id="${id}" popover style="position-anchor:--${id}">${sanitizeHtml(detail)}</${tag}>`
 
+/**
+ * On every link, so following one doesn't lose the sign-in. `noreferrer`, because this page's URL
+ * carries the authorization request.
+ */
+const NEW_TAB = 'target="_blank" rel="noopener noreferrer"'
+
 export const consentPage = (view: ConsentView): string => {
 	const { server: config } = view
 	const server = sanitizeHtml(config.name)
@@ -461,9 +470,8 @@ export const consentPage = (view: ConsentView): string => {
 			: `<span class="client-tile">${svg(ICON_APP, 24)}</span>`
 	const logoUrl = config.logo ? imageUrl(config.logo) : ''
 	const website = config.website ? sanitizeUrl(config.website) : ''
-	// `noreferrer`, because this page's URL carries the authorization request.
 	const websiteLink = (className: string, content: string) =>
-		`<a class="${className}" href="${website}" target="_blank" rel="noopener noreferrer" aria-label="${server} website (opens in a new tab)">${content}</a>`
+		`<a class="${className}" href="${website}" ${NEW_TAB} aria-label="${server} website (opens in a new tab)">${content}</a>`
 	const serverLogo = logoUrl
 		? `<img class="server-logo" src="${logoUrl}" alt="${server}">`
 		: `<span class="client-tile initial">${initial(config.name)}</span>`
@@ -484,7 +492,10 @@ export const consentPage = (view: ConsentView): string => {
 			: ''
 
 	const links = (config.links ?? [])
-		.map((link) => `<a href="${sanitizeHtml(link.href)}">${sanitizeHtml(link.label)}</a>`)
+		.map(
+			(link) =>
+				`<a href="${sanitizeHtml(link.href)}" ${NEW_TAB} aria-label="${sanitizeHtml(link.label)} (opens in a new tab)">${sanitizeHtml(link.label)}</a>`,
+		)
 		.join('')
 
 	const deny = (quiet: boolean) =>

@@ -350,7 +350,9 @@ describe('consent page theme and chrome', () => {
 			'<span class="brand">Widget</span>',
 		)
 		expect(html).toContain('<span class="brand"><svg id="mark"></svg>Widget</span>')
-		expect(html).toContain('<a href="https://example.com/privacy?a=1&amp;b=2">Privacy</a>')
+		expect(html).toContain(
+			'<a href="https://example.com/privacy?a=1&amp;b=2" target="_blank" rel="noopener noreferrer" aria-label="Privacy (opens in a new tab)">Privacy</a>',
+		)
 	})
 
 	it('links the logo and the brand to the website in a new tab, without sending a referrer', async () => {
@@ -375,7 +377,7 @@ describe('consent page theme and chrome', () => {
 	])('leaves the logo and the brand unlinked with %s', async (_label, website) => {
 		const html = await render({ server: { website, links: [{ label: 'Help', href: '/help' }] } })
 
-		expect(html).not.toContain('target="_blank"')
+		expect(html).not.toContain('Widget website')
 		expect(html).toContain('<span class="brand">Widget</span>')
 	})
 
