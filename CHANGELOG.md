@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-21
+
 ### Added
 
 - The consent page's logo and footer brand link to `server`'s `websiteUrl` in a new tab, unless `approvalDialog.website` sets another URL or `''`.
