@@ -106,6 +106,19 @@ describe('consent page permissions', () => {
 		expect(with_).toContain('<p>It can&#039;t delete anything.</p>')
 	})
 
+	it('names the client in the limits line, and an unnamed one as this app', async () => {
+		const server = { permissions: PERMISSIONS, limits: "{client} can't delete anything." }
+
+		expect(await render({ clientName: 'Claude <3', server })).toContain(
+			'<p><strong>Claude &lt;3</strong> can&#039;t delete anything.</p>',
+		)
+		expect(await render({ server })).toContain('<p>This app can&#039;t delete anything.</p>')
+		// A replacement string would read `$&` and its kin as patterns; the name goes in as written.
+		expect(await render({ clientName: 'A$$B$&', server })).toContain(
+			'<p><strong>A$$B$&amp;</strong> can&#039;t delete anything.</p>',
+		)
+	})
+
 	// The page's script corrects this to whether the list overflows on the screen it is on.
 	it('marks a list long enough to scroll on most screens to fade at the bottom', async () => {
 		const row = { label: 'Area', access: 'See' }

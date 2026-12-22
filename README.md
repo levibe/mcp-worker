@@ -146,7 +146,7 @@ approvalDialog: {
 	permissions: [
 		{ label: 'Tasks', access: 'See and add', detail: 'Only lists you can see.', icon: TASK_ICON },
 	],
-	limits: "It can't delete anything.",
+	limits: "{client} can't delete anything.",
 	nextStep: "Next, you'll sign in with Google.",
 	links: [{ label: 'Privacy', href: 'https://example.com/privacy' }],
 	theme: { light: { accent: '#1A6272' }, dark: { accent: '#F8FBFB' } },
@@ -154,7 +154,7 @@ approvalDialog: {
 },
 ```
 
-`ConsentServer` documents every field. Client-supplied values are escaped and a client appears only by the name it gave itself; a client with no name gets a warning to close the window unless the user started the connection. `logo` takes an https URL or a `data:image/…` URL; inline it to keep the page from loading anything from elsewhere. Claude and ChatGPT show their own icons by default (`KNOWN_CLIENTS`); `knownClients` replaces that list, so spread `KNOWN_CLIENTS` into yours to keep them. It matches the redirect URI the provider validated, never the name. The markup fields (`icon`, `brandMark`, `decoration`, a choice's `icon`) and configured URLs go into the page as written, so keep them to your own constants.
+`ConsentServer` documents every field. Client-supplied values are escaped and a client appears only by the name it gave itself; a client with no name gets a warning to close the window unless the user started the connection. `logo` takes an https URL or a `data:image/…` URL; inline it to keep the page from loading anything from elsewhere. Claude and ChatGPT show their own icons by default (`KNOWN_CLIENTS`); `knownClients` replaces that list, so spread `KNOWN_CLIENTS` into yours to keep them. It matches the redirect URI the provider validated, never the name. `{client}` in `limits` becomes the client's name, or "This app" for a client that gave none. The markup fields (`icon`, `brandMark`, `decoration`, a choice's `icon`) and configured URLs go into the page as written, so keep them to your own constants.
 
 ### Choices
 
