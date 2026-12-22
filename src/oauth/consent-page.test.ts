@@ -110,12 +110,12 @@ describe('consent page permissions', () => {
 		const server = { permissions: PERMISSIONS, limits: "{client} can't delete anything." }
 
 		expect(await render({ clientName: 'Claude <3', server })).toContain(
-			'<p>Claude &lt;3 can&#039;t delete anything.</p>',
+			'<p><strong>Claude &lt;3</strong> can&#039;t delete anything.</p>',
 		)
 		expect(await render({ server })).toContain('<p>This app can&#039;t delete anything.</p>')
 		// A replacement string would read `$&` and its kin as patterns; the name goes in as written.
 		expect(await render({ clientName: 'A$$B$&', server })).toContain(
-			'<p>A$$B$&amp; can&#039;t delete anything.</p>',
+			'<p><strong>A$$B$&amp;</strong> can&#039;t delete anything.</p>',
 		)
 	})
 

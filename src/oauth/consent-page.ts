@@ -488,8 +488,11 @@ export const consentPage = (view: ConsentView): string => {
 		? `<h1>Connect ${client} to ${server}</h1>`
 		: `<div class="heading"><h1>Connect an app to ${server}</h1><p class="sub">This app didn't give its name.</p></div><div class="caution" role="note">${svg(ICON_ALERT, 18)}<span>Only continue if you just started connecting an app yourself. If someone sent you this link, close this window.</span></div>`
 
+	// Set apart, because the client picks its name: one like "Acme only reads and" would otherwise
+	// read as part of the server's own statement.
+	const limitsWho = client ? `<strong>${client}</strong>` : who
 	const body = permissions.length
-		? `<div class="perms${permissions.length > 8 ? ' long' : ''}" tabindex="0" role="region" aria-label="What ${who} can do"><h2>${who} can use your</h2><ul>${rows}</ul></div>${config.limits ? `<div class="limits"><span class="tile muted-tile">${svg(ICON_LOCK, 18)}</span><p>${sanitizeHtml(config.limits).replaceAll('{client}', () => who)}</p></div>` : ''}`
+		? `<div class="perms${permissions.length > 8 ? ' long' : ''}" tabindex="0" role="region" aria-label="What ${who} can do"><h2>${who} can use your</h2><ul>${rows}</ul></div>${config.limits ? `<div class="limits"><span class="tile muted-tile">${svg(ICON_LOCK, 18)}</span><p>${sanitizeHtml(config.limits).replaceAll('{client}', () => limitsWho)}</p></div>` : ''}`
 		: config.description
 			? `<p class="description">${sanitizeHtml(config.description)}</p>`
 			: ''
@@ -574,7 +577,7 @@ h1{margin:0;font-size:30px;line-height:1.2;font-weight:700;letter-spacing:-.02em
 .tip{margin:0;inset:auto;position-area:bottom span-left;margin-top:var(--spacing-2);width:var(--spacing-11);padding:var(--spacing-4) var(--spacing-4a);border:0;border-radius:var(--spacing-4a);background:var(--tip);color:var(--page);font-size:14px;line-height:1.4;box-shadow:0 10px 24px rgb(0 0 0/.18)}
 @supports not (position-area:bottom){.tip{inset:0;margin:auto;height:fit-content}}
 .limits{display:flex;gap:var(--spacing-4a);align-items:flex-start;margin-block:calc(-1 * var(--spacing-4a)) var(--spacing-4a)}.perms.long+.limits{margin-top:0}
-.limits p{margin:var(--spacing-2) 0 0;font-size:15px;color:var(--muted)}
+.limits p{margin:var(--spacing-2) 0 0;font-size:15px;color:var(--muted);overflow-wrap:anywhere}.limits strong{color:var(--text);unicode-bidi:isolate}
 .description{margin:0;color:var(--muted)}
 .actions{display:flex;flex-direction:column;gap:var(--spacing-4)}
 .actions>button{position:relative;isolation:isolate;width:100%;height:calc(var(--spacing-6) + 2 * var(--spacing-4a));border:0;border-radius:var(--radius-round);font:inherit;font-size:16px;font-weight:500;cursor:pointer;transition:box-shadow .25s ease-out,scale .15s ease-out}
