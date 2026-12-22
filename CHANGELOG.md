@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## [Unreleased]
 
+### Changed
+
+- The consent page centers the line under its sign-in choices.
+- The consent page's `limits` line follows the permission list without a divider, with more space above the buttons.
+
+### Fixed
+
+- The consent page's info icons sit centered in their hover circle in Safari.
+
 ## [0.11.0] - 2026-12-21
 
 ### Added

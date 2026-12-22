@@ -514,7 +514,7 @@ export const consentPage = (view: ConsentView): string => {
 		: `<button type="submit" name="decision" value="approve" class="approve">Continue</button>${deny(false)}`
 
 	// With choices the line under the buttons is guidance on which to pick rather than a heads-up on
-	// what comes next, so it reads as a note, left-aligned, with its detail behind a tip.
+	// what comes next, so it reads as a note, lighter than `next`, with its detail behind a tip.
 	const detail = config.nextStepDetail
 		? ` ${infoTip('tip-next', 'signing in', config.nextStepDetail, 'span')}`
 		: ''
@@ -565,12 +565,12 @@ h1{margin:0;font-size:30px;line-height:1.2;font-weight:700;letter-spacing:-.02em
 .muted-tile{background:transparent;box-shadow:inset 0 0 0 1px var(--border);color:var(--faint)}
 .area{flex:none;font-weight:600}
 .access{flex:1;min-width:0;font-size:14px;color:var(--muted);text-align:right}
-.info{flex:none;width:var(--spacing-7);height:var(--spacing-7);margin-right:calc(-1 * var(--spacing-3));margin-left:calc(-1 * var(--spacing-4a));border:0;border-radius:var(--radius-round);background:transparent;color:var(--faint);cursor:pointer;display:flex;align-items:center;justify-content:center}
+.info{flex:none;width:var(--spacing-7);height:var(--spacing-7);margin-right:calc(-1 * var(--spacing-3));margin-left:calc(-1 * var(--spacing-4a));padding:0;border:0;border-radius:var(--radius-round);background:transparent;color:var(--faint);cursor:pointer;display:flex;align-items:center;justify-content:center}
 .info{position:relative;isolation:isolate}.info svg{opacity:.75}.info:hover svg{opacity:1}
 .info::before{content:'';position:absolute;inset:var(--spacing-3);z-index:-1;border-radius:inherit}.info:hover::before{background:var(--secondary)}
 .tip{margin:0;inset:auto;position-area:bottom span-left;margin-top:var(--spacing-2);width:var(--spacing-11);padding:var(--spacing-4) var(--spacing-4a);border:0;border-radius:var(--spacing-4a);background:var(--tip);color:var(--page);font-size:14px;line-height:1.4;box-shadow:0 10px 24px rgb(0 0 0/.18)}
 @supports not (position-area:bottom){.tip{inset:0;margin:auto;height:fit-content}}
-.limits{display:flex;gap:var(--spacing-4a);align-items:flex-start;padding-top:var(--spacing-5a);margin-top:calc(-1 * var(--spacing-2));border-top:1px solid var(--border)}
+.limits{display:flex;gap:var(--spacing-4a);align-items:flex-start;margin-block:calc(-1 * var(--spacing-4a)) var(--spacing-4a)}.perms.long+.limits{margin-top:0}
 .limits p{margin:var(--spacing-2) 0 0;font-size:15px;color:var(--muted)}
 .description{margin:0;color:var(--muted)}
 .actions{display:flex;flex-direction:column;gap:var(--spacing-4)}
@@ -589,8 +589,8 @@ h1{margin:0;font-size:30px;line-height:1.2;font-weight:700;letter-spacing:-.02em
 @keyframes spin{to{rotate:360deg}}
 .actions>button[aria-disabled=true]{opacity:.45;cursor:default}.actions>button[aria-disabled=true]::before{opacity:0}
 .deny.quiet{align-self:center;width:auto;height:auto;padding:var(--spacing-2) var(--spacing-5);background:transparent;color:var(--muted);font-size:16px}.deny.quiet:hover{color:var(--text)}
-.note{margin:calc(-1 * var(--spacing-3)) 0 0;font-size:14px;color:var(--muted);text-wrap:balance}
-:is(.note,.next) .info{display:inline-flex;vertical-align:middle;width:var(--spacing-6);height:var(--spacing-6);padding:0;margin:calc(-1 * var(--spacing-1)) 0 0}:is(.note,.next) .info::before{inset:0}
+.note{margin:calc(-1 * var(--spacing-3)) 0 0;font-size:14px;color:var(--muted);text-align:center;text-wrap:balance}
+:is(.note,.next) .info{display:inline-flex;vertical-align:middle;width:var(--spacing-6);height:var(--spacing-6);margin:calc(-1 * var(--spacing-1)) 0 0}:is(.note,.next) .info::before{inset:0}
 :is(.note,.next) .tip{position-area:bottom;text-align:left;font-weight:400}
 .return{margin:0;display:flex;align-items:flex-start;justify-content:center;gap:var(--spacing-4);font-size:14px;color:var(--muted);text-align:center}
 .return svg{flex:none;margin-top:calc((1lh - 16px) / 2);color:var(--link)}.return strong{color:var(--text)}
