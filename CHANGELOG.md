@@ -12,6 +12,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ### Changed
 
+- Footer links on the consent page no longer underline on hover.
 - The consent page centers the line under its sign-in choices.
 - The consent page's `limits` line follows the permission list without a divider, with more space above the buttons.
 

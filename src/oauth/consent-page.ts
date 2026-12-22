@@ -598,7 +598,7 @@ h1{margin:0;font-size:30px;line-height:1.2;font-weight:700;letter-spacing:-.02em
 .return{margin:0;display:flex;align-items:flex-start;justify-content:center;gap:var(--spacing-4);font-size:14px;color:var(--muted);text-align:center}
 .return svg{flex:none;margin-top:calc((1lh - 16px) / 2);color:var(--link)}.return strong{color:var(--text)}
 footer{margin-top:auto;padding:var(--spacing-9) var(--spacing-5a) var(--spacing-6);display:flex;justify-content:center;align-items:center;gap:var(--spacing-5);font-size:13px;color:var(--faint)}
-footer a:not(.brand){color:var(--muted);font-weight:500}footer a:hover{color:var(--text)}
+footer a:not(.brand){color:var(--muted);font-weight:500}footer a:hover{color:var(--text);text-decoration:none}
 .brand{display:inline-flex;align-items:center;gap:var(--spacing-4);margin-right:var(--spacing-4);font-size:15px;font-weight:700;letter-spacing:-.01em;color:var(--text)}.brand svg{width:22px;height:22px;flex:none}
 a{color:var(--link);font-weight:600;text-decoration:none}a:hover{text-decoration:underline}
 :focus-visible{outline:2px solid var(--text);outline-offset:2px}
